@@ -364,3 +364,145 @@ describe("the visitor of a request on a server", () => {
     expect(event.userId).toBe("u1");
   });
 });
+
+describe("an API that does not know the anonymous id yet (older, or rolled back)", () => {
+  const withId = (sdk: Eventra, name: string) => sdk.track(name, { userId: "u1", anonymousId: ID });
+  const bodyHas = (call: { body: { events: Array<Record<string, unknown>> } }) =>
+    call.body.events.map((e) => "anonymousId" in e);
+
+  it("gets the same events without the id after a 400, instead of dropping them", async () => {
+    const { fetchImpl, calls } = createMockFetch({ responses: [400, 200] });
+    const failed = vi.fn();
+    const sdk = new Eventra({ apiKey: "k", disableTimer: true, autoFlushOnExit: false, fetchImpl, onDeliveryFailed: failed });
+    active.push(sdk);
+
+    withId(sdk, "a");
+    withId(sdk, "b");
+    await sdk.flush();
+
+    expect(calls).toHaveLength(2);
+    expect(bodyHas(calls[0])).toEqual([true, true]);
+    expect(bodyHas(calls[1])).toEqual([false, false]);
+    // nothing else changed, and the events were delivered
+    expect(calls[1].body.events.map((e) => [e.name, e.userId])).toEqual([["a", "u1"], ["b", "u1"]]);
+    expect(failed).not.toHaveBeenCalled();
+    expect((sdk as unknown as { queue: unknown[] }).queue).toHaveLength(0);
+  });
+
+  it("also after a 422, and does not count the retry as one of the attempts", async () => {
+    const { fetchImpl, calls } = createMockFetch({ responses: [422, 200] });
+    const sdk = new Eventra({ apiKey: "k", disableTimer: true, autoFlushOnExit: false, fetchImpl, maxRetries: 1 });
+    active.push(sdk);
+
+    withId(sdk, "a");
+    await sdk.flush();
+
+    expect(calls).toHaveLength(2);
+    expect(bodyHas(calls[1])).toEqual([false]);
+  });
+
+  it("stops sending the id to that server for the rest of the page, without another failed request", async () => {
+    const { fetchImpl, calls } = createMockFetch({ responses: [400, 200, 200] });
+    const sdk = new Eventra({ apiKey: "k", disableTimer: true, autoFlushOnExit: false, fetchImpl });
+    active.push(sdk);
+
+    withId(sdk, "a");
+    await sdk.flush();
+    withId(sdk, "b");
+    await sdk.flush();
+
+    expect(calls).toHaveLength(3);
+    expect(bodyHas(calls[2])).toEqual([false]);
+  });
+
+  it("does not turn the id off for a server that took it", async () => {
+    const { fetchImpl, calls } = createMockFetch({ responses: [200, 200] });
+    const sdk = new Eventra({ apiKey: "k", disableTimer: true, autoFlushOnExit: false, fetchImpl });
+    active.push(sdk);
+
+    withId(sdk, "a");
+    await sdk.flush();
+    withId(sdk, "b");
+    await sdk.flush();
+
+    expect(bodyHas(calls[0])).toEqual([true]);
+    expect(bodyHas(calls[1])).toEqual([true]);
+  });
+
+  it("still drops a batch that is refused for another reason, after one try without the id", async () => {
+    const { fetchImpl, calls } = createMockFetch({ responses: [400, 400] });
+    const failed = vi.fn();
+    const sdk = new Eventra({ apiKey: "k", disableTimer: true, autoFlushOnExit: false, fetchImpl, diagnostics: false, onDeliveryFailed: failed });
+    active.push(sdk);
+
+    withId(sdk, "a");
+    await sdk.flush();
+
+    expect(calls).toHaveLength(2);
+    expect(failed).toHaveBeenCalledTimes(1);
+    expect(failed.mock.calls[0][0].status).toBe(400);
+    // a server that refuses everything is not remembered as one that refuses the id
+    withId(sdk, "b");
+    const again = createMockFetch({ responses: [200] });
+    (sdk as unknown as { fetch: typeof fetch }).fetch = again.fetchImpl;
+    await sdk.flush();
+    expect(bodyHas(again.calls[0])).toEqual([true]);
+  });
+
+  it("treats a batch with the id on only some events as one that carries it", async () => {
+    const { fetchImpl, calls } = createMockFetch({ responses: [400, 200] });
+    const sdk = new Eventra({ apiKey: "k", disableTimer: true, autoFlushOnExit: false, fetchImpl });
+    active.push(sdk);
+
+    sdk.track("without");
+    withId(sdk, "with");
+    await sdk.flush();
+
+    expect(calls).toHaveLength(2);
+    expect(bodyHas(calls[0])).toEqual([false, true]);
+    expect(bodyHas(calls[1])).toEqual([false, false]);
+  });
+
+  it.each([401, 403, 404, 413])("does not retry a %i, which has nothing to do with the id", async (status) => {
+    const { fetchImpl, calls } = createMockFetch({ responses: [status, 200] });
+    const failed = vi.fn();
+    const sdk = new Eventra({ apiKey: "k", disableTimer: true, autoFlushOnExit: false, fetchImpl, diagnostics: false, onDeliveryFailed: failed });
+    active.push(sdk);
+
+    withId(sdk, "a");
+    await sdk.flush();
+
+    expect(calls).toHaveLength(1);
+    expect(failed).toHaveBeenCalledTimes(1);
+  });
+
+  it("makes no extra request for a batch that has no id", async () => {
+    const { fetchImpl, calls } = createMockFetch({ responses: [400] });
+    const failed = vi.fn();
+    const sdk = new Eventra({ apiKey: "k", disableTimer: true, autoFlushOnExit: false, fetchImpl, diagnostics: false, onDeliveryFailed: failed });
+    active.push(sdk);
+
+    sdk.track("plain");
+    await sdk.flush();
+
+    expect(calls).toHaveLength(1);
+    expect(failed).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to the diagnostics field next, when the server refused that too", async () => {
+    const { fetchImpl, calls } = createMockFetch({ responses: [400, 400, 200] });
+    const sdk = new Eventra({ apiKey: "k", disableTimer: true, autoFlushOnExit: false, fetchImpl });
+    active.push(sdk);
+    // a report waiting to be sent
+    (sdk as unknown as { diagnostics: { record: (r: string, n: number) => void } }).diagnostics.record("queue_full", 1);
+
+    withId(sdk, "a");
+    await sdk.flush();
+
+    expect(calls).toHaveLength(3);
+    expect(bodyHas(calls[0])).toEqual([true]);
+    expect(bodyHas(calls[1])).toEqual([false]);
+    expect("diagnostics" in calls[1].body).toBe(true);
+    expect("diagnostics" in calls[2].body).toBe(false);
+  });
+});

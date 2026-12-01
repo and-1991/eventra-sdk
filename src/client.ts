@@ -896,6 +896,8 @@ export class Eventra {
   // the anonymous id of this browser or app (single-user runtimes only; a server names the visitor per request)
   private anonymousId?: string;
   private useAnonymous = false;
+  // an API answered 400 to the anonymous id and accepted the same events without it (see send())
+  private serverRefusesAnonymousId = false;
   private useAnonymousCookie = false;
   private queueKey = QUEUE_KEY_PREFIX;
   private keySuffix = "";
@@ -1579,6 +1581,19 @@ export class Eventra {
   private async send(batch: PreparedBatch): Promise<boolean> {
     const { events } = batch;
     let carriesDiagnostics = batch.diagnostics !== undefined;
+    // an API older than the anonymous id refuses the unknown field with a 400, which would drop the whole batch
+    // (and every batch after it): such a server (or one rolled back after this SDK was released) gets the events
+    // without it. Once one has refused, the rest of this page's batches go without it from the start
+    let carriesAnonymous = !this.serverRefusesAnonymousId && events.some((e) => e.anonymousId !== undefined);
+    let strippedAnonymous = false;
+    const eventsJson = (): string[] =>
+      this.serverRefusesAnonymousId || strippedAnonymous
+        ? events.map((e) => {
+            const { anonymousId, ...rest } = e;
+            void anonymousId;
+            return JSON.stringify(rest);
+          })
+        : batch.json;
     // same shape and key order as JSON.stringify({ sentAt, sdk, events }), with
     // every event serialized once, in buildBatch()
     const buildPayload = (withDiagnostics: boolean) => {
@@ -1589,7 +1604,7 @@ export class Eventra {
           ? { diagnostics: batch.diagnostics }
           : {}),
       });
-      return `${head.slice(0, -1)},"events":[${batch.json.join(",")}]}`;
+      return `${head.slice(0, -1)},"events":[${eventsJson().join(",")}]}`;
     };
     let payload = buildPayload(carriesDiagnostics);
 
@@ -1662,6 +1677,16 @@ export class Eventra {
         }
 
         if (res.status >= 400 && res.status < 500) {
+          if (carriesAnonymous && (res.status === 400 || res.status === 422)) {
+            // maybe an API that does not know the anonymous id yet: the events must not be lost over it, so try
+            // again without it (not a new attempt). This goes before the diagnostics field below because the
+            // anonymous id is the newer of the two
+            carriesAnonymous = false;
+            strippedAnonymous = true;
+            payload = buildPayload(carriesDiagnostics);
+            attempt--;
+            continue;
+          }
           if (carriesDiagnostics && (res.status === 400 || res.status === 422)) {
             // maybe an older server that does not know the field: events must
             // not be lost over it, so try again without it (not a new attempt)
@@ -1680,6 +1705,11 @@ export class Eventra {
 
         if (!res.ok) {
           throw new RetryableDeliveryError();
+        }
+
+        if (strippedAnonymous) {
+          // accepted only once the anonymous id was left out: this server does not take it, so stop sending it
+          this.serverRefusesAnonymousId = true;
         }
 
         if (strippedDiagnostics) {
