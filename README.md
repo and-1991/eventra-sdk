@@ -121,6 +121,20 @@ app.post("/invoices", (req: Request & { user?: { id: string } }, res) => {
 
 **Which user an event gets:** the `userId` passed to `track()` first (`null` sends the event without a user; an empty or blank one counts as not given), then the user of `withUser()`, then the one of `identify()`. The user is fixed when `track()` is called, so an event tracked just before `reset()` keeps its user.
 
+**Before sign-in (anonymous visitors).** In a browser the SDK gives every visitor an anonymous id (`anon_...`) and sends it with each event. The first event that carries it together with a user id tells Eventra who that visitor is; when the project has "Count visitors who have not signed in" turned on (Project settings), everything the visitor did before counts for that user, once, so nobody is counted twice. The id is kept in localStorage and in the first-party cookie `eventra_aid` (a year, `SameSite=Lax`), both only while `persistQueue` is on; with `persistQueue: false` it lives until the page is reloaded and no cookie is set. `reset()` also makes a new id, so the next person on that browser is not counted for the user who left. Both storages need the same consent as the rest of your tracking storage: `anonymousIdCookie: false` keeps the cookie out, `anonymousId: false` sends no id at all.
+
+On a server the SDK cannot know the visitor, so name them from the request. `withRequest(req, userId)` reads the `eventra_aid` cookie of a Node or Express request, a Fetch `Request` or `Headers` (Next.js, Hono, Workers, Deno, Bun) or the `Cookie` header text, and returns a tracker like `withUser()`. Do it where the user signs in, so that event carries both ids:
+
+```ts
+app.post("/login", async (req, res) => {
+  const user = await signIn(req.body);
+  tracker.withRequest(req, user.id).track("user.signed_in");
+  res.sendStatus(204);
+});
+```
+
+`withUser(userId, { anonymousId })` and `track(name, { userId, anonymousId })` take the id by hand, and `anonymousIdFromRequest(req)` (exported) reads it for you. An id that is not 8-64 characters of `A-Z a-z 0-9 _ -` is not sent. The first link of an anonymous id wins: a second user who signs in on the same browser counts for themselves and the link stays with the first, and several browsers of one user all merge into that user. `getAnonymousId()` returns the id of the browser. An SDK older than this sends no anonymous id and counts exactly as before.
+
 Pass your own internal id (or a hash of it), never an email or a phone number. `identify()` and `withUser()` refuse text that names nobody (`"undefined"`, `"null"`, blanks), which is what `String(user?.id)` gives for a missing user.
 
 The SDK warns once when none of the first 50 events has a user id: in a browser bundle that is not built for production, and on a server only when `NODE_ENV` is `development` (Lambda and many containers set none in production). Test runs (`NODE_ENV=test`) never warn. `identifyHint: false` turns it off for an app without signed-in users.
@@ -400,6 +414,8 @@ const tracker = new Eventra({
 | shutdownTimeoutMs | Total time `shutdown()` may spend flushing (default: 10000). It gives up after this, so a dead or rate-limited server cannot hold a `SIGTERM` shutdown past your grace period |
 | diagnostics | Report delivery problems (counts only) with the next successful batch, default `true`; `false` sends nothing extra. See [Delivery diagnostics](#delivery-diagnostics) |
 | persistQueue | Persist the queue to `localStorage` in the browser (browser only, default: `true`) - `false` keeps it in-memory only, avoiding writing `userId`/`properties` to disk (the user of `identify()` is then kept in memory too) |
+| anonymousId | Give every browser an anonymous id that is sent with each event (browser and React Native, default: `true`). `false` sends none. See [Identify users](#identify-users) |
+| anonymousIdCookie | Also keep the anonymous id in the first-party cookie `eventra_aid` so your server can read it with `withRequest()` (browser only, default: `true`, only while `persistQueue` is on). `false` sets no cookie |
 | identifyHint | Warn once when none of the first 50 events has a user id (default: `true`): in a browser bundle not built for production, on a server only with `NODE_ENV=development`, never in test runs. `false` for an app without signed-in users. See [Identify users](#identify-users) |
 
 An option with an invalid value (for example `maxBatchSize: 0` or `NaN`, an empty `endpoint`) is ignored with one console warning and the default is used. Callbacks such as `onEventsDropped` and `onDeliveryFailed` can throw or reject without affecting the SDK. Draining a large queue (hundreds of thousands of events) takes time in proportion to its size. Some values are refused at once instead: an `apiKey` with characters a header cannot carry, a `fetchImpl` that is not a function. `endpoint` that is not a URL, an unknown `multiTabMode`, a `diagnostics` or `identifyHint` that is not `true` or `false`, a fractional `maxBatchSize` or `maxQueueSize`, a `maxBatchSize` above 500 (500 is used), and a `maxRetries` above 20 are reported with a warning and replaced. A `userId` that is `NaN` or infinite is no user id.
@@ -601,4 +617,4 @@ https://eventra.dev/docs
 
 ## License
 
-MIT, copyright (c) 2026 [Yuriy Korolik](https://github.com/and-1991). See [LICENSE](LICENSE).
+MIT, copyright (c) 2026 [Yuriy Korolik](https://github.com/and-1991). See [LICENSE](LICENSE). The MIT license covers the code, not the name or the logo of Eventra.

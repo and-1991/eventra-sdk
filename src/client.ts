@@ -6,6 +6,13 @@ import {
   MemoryStore,
   SharedStore,
 } from "./diagnostics";
+import {
+  anonymousIdFromRequest,
+  createAnonymousId,
+  readAnonymousCookie,
+  validAnonymousId,
+  writeAnonymousCookie,
+} from "./anonymous";
 
 declare const __SDK_VERSION__: string | undefined;
 declare const __EVENTRA_ENDPOINT__: string | undefined;
@@ -33,6 +40,8 @@ const QUEUE_KEY_PREFIX = "__eventra_q__";
 const DIAGNOSTICS_KEY_PREFIX = "__eventra_d__";
 // the user set by identify(), kept so a reload does not send the first events without it
 const USER_KEY_PREFIX = "__eventra_u__";
+// the anonymous id of this browser (see anonymous.ts), kept like the user: per project, shared by every tab
+const ANON_KEY_PREFIX = "__eventra_a__";
 const CHANNEL_NAME_PREFIX = "eventra-sdk:";
 // up to SDK 2.1.0 one queue held the events of every API key of the site. The first tracker that loads takes
 // what an earlier visit left there (whose key is unknown) and removes it, so those events are delivered once.
@@ -409,6 +418,8 @@ function isStoredEvent(e: unknown): e is TrackEvent {
     typeof ev.timestamp === "string" &&
     // Stryker disable next-line ConditionalExpression: equivalent, a user id that is not a string has no length to pass the check
     (ev.userId === undefined || (typeof ev.userId === "string" && ev.userId.length <= MAX_USER_ID)) &&
+    // an event stored by an SDK before the anonymous id has none; anything else must be a usable id
+    (ev.anonymousId === undefined || validAnonymousId(ev.anonymousId) !== undefined) &&
     (ev.properties === undefined || (ev.properties !== null && typeof ev.properties === "object" && !Array.isArray(ev.properties)))
   );
 }
@@ -881,6 +892,11 @@ export class Eventra {
   // Native app. Everything else (Node, edge, Lambda, Deno, Cloudflare Workers) may serve many requests at once.
   private singleUser = false;
   private userKey = USER_KEY_PREFIX;
+  private anonKey = ANON_KEY_PREFIX;
+  // the anonymous id of this browser or app (single-user runtimes only; a server names the visitor per request)
+  private anonymousId?: string;
+  private useAnonymous = false;
+  private useAnonymousCookie = false;
   private queueKey = QUEUE_KEY_PREFIX;
   private keySuffix = "";
   // identifyHint: events without a user id so far, and whether the check is over
@@ -928,6 +944,9 @@ export class Eventra {
         warnOption("identifyHint", options.identifyHint, "true");
       }
       this.identifyHintDone = options.identifyHint === false;
+      for (const name of ["anonymousId", "anonymousIdCookie"] as const) {
+        if (options[name] !== undefined && typeof options[name] !== "boolean") warnOption(name, options[name], "true");
+      }
       for (const name of ["maxBatchSize", "maxQueueSize"] as const) {
         const value = options[name];
         if (typeof value === "number" && Number.isFinite(value) && value >= 1 && !Number.isInteger(value)) {
@@ -938,6 +957,7 @@ export class Eventra {
       this.singleUser = this.runtime === "browser" || isReactNative();
       this.keySuffix = keyHash(options.apiKey);
       this.userKey = `${USER_KEY_PREFIX}${this.keySuffix}`;
+      this.anonKey = `${ANON_KEY_PREFIX}${this.keySuffix}`;
       this.queueKey = `${QUEUE_KEY_PREFIX}${this.keySuffix}`;
       warnIfInsecureEndpoint(this.endpoint);
 
@@ -978,13 +998,20 @@ export class Eventra {
         runtime: this.runtime,
       };
 
+      // only where one instance is one person; a server names the visitor of each request (withRequest)
+      this.useAnonymous = this.singleUser && options.anonymousId !== false;
+      this.useAnonymousCookie = this.useAnonymous && this.runtime === "browser" && options.anonymousIdCookie !== false;
+
       if (this.runtime === "browser") {
         if (this.persistQueue) {
           this.userId = this.loadStoredUser();
           this.loadAndMergeQueue();
+          if (this.useAnonymous) this.anonymousId = this.loadOrCreateAnonymousId();
         } else {
           // a user kept by an earlier visit with persistence on must not outlive the switch to memory only
           this.storage.remove(this.userKey);
+          // the same for the anonymous id: a stored one would be a persistent id the page asked not to keep
+          this.storage.remove(this.anonKey);
         }
         this.setupQueueSync();
       }
@@ -1069,6 +1096,19 @@ export class Eventra {
     if (this.destroyed || !this.singleUser) return;
     // also when this tab holds no user: another tab or an earlier visit may have stored one
     this.setUser(undefined);
+    // the next person on this browser is not the one who just signed out: a new anonymous id, so their first
+    // events are not counted for the user who signed out
+    if (this.useAnonymous) this.anonymousId = this.rotateAnonymousId();
+  }
+
+  /**
+   * The anonymous id of this browser or app, the one sent with every event; `undefined` on a server (pass the
+   * visitor's per request), or when `anonymousId: false`.
+   */
+  getAnonymousId(): string | undefined {
+    if (!this.useAnonymous) return undefined;
+    this.anonymousId ??= createAnonymousId(uuidV4);
+    return this.anonymousId;
   }
 
   /** The user set by `identify()`, if any. */
@@ -1081,7 +1121,7 @@ export class Eventra {
    * this instance's queue, so making one per request is cheap. `undefined`, `null` or an invalid id give events
    * without a user (never the user of `identify()`), so `withUser(req.user?.id)` works for signed-out requests.
    */
-  withUser(userId: string | number | null | undefined): EventraScope {
+  withUser(userId: string | number | null | undefined, options?: { anonymousId?: string | null }): EventraScope {
     let id: string | undefined;
     if (userId !== undefined && userId !== null) {
       id = identifiedUserId(userId);
@@ -1093,9 +1133,40 @@ export class Eventra {
     if (id !== undefined) this.identifyHintDone = true;
     // null: a scope without a user, which does not fall back to identify()
     const scopeUser = id ?? null;
+    // the visitor of this scope; undefined: the one of this instance (a browser), null: none
+    const scopeAnonymous = options?.anonymousId === undefined ? undefined : (validAnonymousId(options.anonymousId) ?? null);
     return {
-      track: (name: string, options?: TrackOptions) => this.trackSafely(name, options, scopeUser),
+      track: (name: string, trackOptions?: TrackOptions) => this.trackSafely(name, trackOptions, scopeUser, scopeAnonymous),
     };
+  }
+
+  /**
+   * A tracker for one request on a server (every runtime): the user is `userId` and the visitor is the one the
+   * browser SDK named in the `eventra_aid` cookie of the request, so what they did before signing in is counted
+   * for the user once an event carries both. Takes a Node or Express request, a Fetch `Request` or `Headers`, or
+   * the `Cookie` header text. Without the cookie the events just carry the user. Shares this instance's queue.
+   */
+  withRequest(request: unknown, userId?: string | number | null): EventraScope {
+    return this.withUser(userId, { anonymousId: anonymousIdFromRequest(request) ?? null });
+  }
+
+  private loadOrCreateAnonymousId(): string {
+    // the cookie first: it is the one a server sees, so if the two differ the visitor stays the one the server knows
+    const stored = validAnonymousId(this.storage.get(this.anonKey));
+    const id = readAnonymousCookie() ?? stored ?? createAnonymousId(uuidV4);
+    this.keepAnonymousId(id);
+    return id;
+  }
+
+  private rotateAnonymousId(): string {
+    const id = createAnonymousId(uuidV4);
+    if (this.persistQueue && this.runtime === "browser") this.keepAnonymousId(id);
+    return id;
+  }
+
+  private keepAnonymousId(id: string) {
+    if (this.persistQueue) this.storage.set(this.anonKey, id);
+    if (this.useAnonymousCookie && this.persistQueue) writeAnonymousCookie(id);
   }
 
   private setUser(id: string | undefined) {
@@ -1113,18 +1184,28 @@ export class Eventra {
   }
 
   // scopeUserId: undefined outside a scope, null for a scope without a user
-  private trackSafely(name: string, options: TrackOptions | undefined, scopeUserId: string | null | undefined) {
+  private trackSafely(
+    name: string,
+    options: TrackOptions | undefined,
+    scopeUserId: string | null | undefined,
+    scopeAnonymousId?: string | null,
+  ) {
     // `track()` is called fire-and-forget from anywhere: nothing it meets (a userId getter that throws, a
     // crypto that throws) may come out of it
     try {
-      this.trackEvent(name, options, scopeUserId);
+      this.trackEvent(name, options, scopeUserId, scopeAnonymousId);
     } catch {
       this.recordDiagnostic("invalid_event");
       callSafely(this.options.onEventsDropped, 1);
     }
   }
 
-  private trackEvent(name: string, options: TrackOptions | undefined, scopeUserId: string | null | undefined) {
+  private trackEvent(
+    name: string,
+    options: TrackOptions | undefined,
+    scopeUserId: string | null | undefined,
+    scopeAnonymousId?: string | null,
+  ) {
     if (this.destroyed || this.shuttingDown) return;
 
     const eventName = normalizeEventName(name);
@@ -1155,6 +1236,15 @@ export class Eventra {
     // withUser() (null: a scope without a user), then the user of identify()
     const given = options?.userId;
     const ownUserId = typeof given === "string" && !given.trim() ? undefined : given;
+    // the visitor: the id of the call wins (null: none), then the one of the scope (a server request), then the
+    // one of this browser. An id that is not usable is not sent: the server would drop it anyway
+    const givenAnonymous = options?.anonymousId;
+    const anonymousId =
+      givenAnonymous !== undefined
+        ? (validAnonymousId(givenAnonymous) ?? undefined)
+        : scopeAnonymousId !== undefined
+          ? (scopeAnonymousId ?? undefined)
+          : this.getAnonymousId();
     const event: TrackEvent = {
       idempotencyKey: uuidV4(),
       name: eventName,
@@ -1164,6 +1254,7 @@ export class Eventra {
           : scopeUserId !== undefined
             ? (scopeUserId ?? undefined)
             : this.userId,
+      ...(anonymousId !== undefined ? { anonymousId } : {}),
       properties,
       timestamp: new Date().toISOString(),
     };
@@ -1837,6 +1928,10 @@ export class Eventra {
       this.offStorageQueue = listen(window, "storage", (e: StorageEvent) => {
         // another tab called identify() or reset(), or cleared the storage (key null)
         if (e.key === this.userKey || e.key === null) this.userId = this.loadStoredUser();
+        // another tab made a new anonymous id (after reset()), or the storage was cleared
+        if (this.useAnonymous && (e.key === this.anonKey || e.key === null)) {
+          this.anonymousId = validAnonymousId(this.storage.get(this.anonKey)) ?? this.anonymousId;
+        }
         if (e.key !== this.queueKey) return;
         this.loadAndMergeQueue();
       });

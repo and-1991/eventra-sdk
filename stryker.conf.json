@@ -11,7 +11,8 @@
   "coverageAnalysis": "perTest",
   "mutate": [
     "src/client.ts",
-    "src/diagnostics.ts"
+    "src/diagnostics.ts",
+    "src/anonymous.ts"
   ],
   "reporters": [
     "clear-text",
