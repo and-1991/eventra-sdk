@@ -201,6 +201,21 @@ function warn(message: string): void {
   if (typeof console !== "undefined") console.warn(message);
 }
 
+/**
+ * A relative endpoint (`/eventra/ingest`, a first-party path that a reverse proxy forwards to Eventra, which also
+ * keeps ad blockers away) made absolute against the page it runs on. Only in a browser: elsewhere there is
+ * no page to resolve it against. Returns undefined when it cannot be resolved or is not http(s).
+ */
+function resolveRelativeEndpoint(value: string): string | undefined {
+  try {
+    if (typeof location === "undefined" || typeof location.href !== "string") return undefined;
+    const url = new URL(value, location.href);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function warnOption(name: string, value: unknown, fallback: unknown): void {
   warn(`Eventra: option "${name}" is invalid (${String(value)}), using ${String(fallback)}`);
 }
@@ -858,6 +873,7 @@ export class Eventra {
 
   private failureCount = 0;
   private warnedRedirect = false;
+  private warnedRejected = false;
   private circuitOpenUntil = 0;
   private circuitHalfOpen = false;
   // consecutive times the circuit opened without a success in between; drives
@@ -933,8 +949,15 @@ export class Eventra {
       this.endpoint =
         typeof options.endpoint === "string" && options.endpoint.trim() ? options.endpoint.trim() : DEFAULT_ENDPOINT;
       if (this.endpoint !== DEFAULT_ENDPOINT && !isUrl(this.endpoint)) {
-        warnOption("endpoint", this.endpoint, DEFAULT_ENDPOINT);
-        this.endpoint = DEFAULT_ENDPOINT;
+        // a path on the site itself (a first-party proxy) is a valid endpoint in a browser: it must not be swapped
+        // for Eventra's own address, which would send the events and the key to a host the site did not choose
+        const resolved = resolveRelativeEndpoint(this.endpoint);
+        if (resolved) {
+          this.endpoint = resolved;
+        } else {
+          warnOption("endpoint", this.endpoint, DEFAULT_ENDPOINT);
+          this.endpoint = DEFAULT_ENDPOINT;
+        }
       }
       if (options.multiTabMode !== undefined && options.multiTabMode !== "independent" && options.multiTabMode !== "leader") {
         warnOption("multiTabMode", options.multiTabMode, "independent");
@@ -1697,6 +1720,7 @@ export class Eventra {
             continue;
           }
           this.recordDiagnostic("rejected", events.length);
+          this.warnRejectedOnce(res.status);
           // a copy: a callback that empties the array it is given must not empty the batch the SDK is working on
           callSafely(this.options.onDeliveryFailed, { status: res.status, events: [...events] });
           this.removeDelivered(events);
@@ -1767,6 +1791,22 @@ export class Eventra {
     }
   }
   /* v8 ignore stop */
+
+  /**
+   * One warning, the first time the API refuses a batch with a 4xx. Such a batch is dropped, not retried, and
+   * with a wrong, revoked or CLI-only key or a wrong endpoint that is every event: it must not happen in silence.
+   */
+  private warnRejectedOnce(status: number): void {
+    if (this.warnedRejected) return;
+    this.warnedRejected = true;
+    const hint =
+      status === 401 || status === 403
+        ? "check that the API key is correct, not revoked, and allowed to send events"
+        : status === 404
+          ? "check the endpoint option"
+          : "the events were not accepted";
+    warn(`Eventra: the API refused events with status ${status} and they were dropped - ${hint}`);
+  }
 
   private recordDiagnostic(reason: Parameters<Diagnostics["record"]>[0], n = 1) {
     if (this.diagnosticsEnabled) this.diagnostics.record(reason, n);
