@@ -161,4 +161,18 @@ describe("anonymousIdFromRequest, the rest of the shapes", () => {
     expect(anonymousIdFromRequest({ get: (n: string) => (n === "cookie" ? header : null) })).toBe(ID);
     expect(anonymousIdFromRequest({})).toBeUndefined();
   });
+
+  it("reads a bare Next.js cookies() store: get(name) gives { name, value }", () => {
+    const store = (value: string | undefined) => ({
+      get: (n: string) => (n === NAME && value !== undefined ? { name: n, value } : undefined),
+      getAll: () => [],
+    });
+    expect(anonymousIdFromRequest(store(ID))).toBe(ID);
+    expect(anonymousIdFromRequest(store("bad"))).toBeUndefined();
+    expect(anonymousIdFromRequest(store(undefined))).toBeUndefined();
+  });
+
+  it("does not read a Promise (an un-awaited Next.js 15 cookies())", () => {
+    expect(anonymousIdFromRequest(Promise.resolve({ get: () => ({ value: ID }) }))).toBeUndefined();
+  });
 });

@@ -78,7 +78,7 @@ function headerValue(headers: unknown, name: string): string | undefined {
 /**
  * The anonymous id of the visitor who made a request, from the `eventra_aid` cookie the browser SDK keeps.
  * Takes what your framework gives you: a Node `IncomingMessage`, an Express request (also with `cookie-parser`),
- * a Fetch `Request` or `Headers`, a Next.js `cookies()` store, or the raw `Cookie` header text. Returns
+ * a Fetch `Request` or `Headers`, a Next.js `cookies()` store (awaited in Next.js 15 and later), or the raw `Cookie` header text. Returns
  * `undefined` when there is no usable id, and never throws.
  */
 export function anonymousIdFromRequest(request: unknown): string | undefined {
@@ -101,7 +101,15 @@ export function anonymousIdFromRequest(request: unknown): string | undefined {
     }
 
     const header = headerValue(r.headers, "cookie") ?? (typeof r.get === "function" ? headerValue(request, "cookie") : undefined);
-    return header ? validAnonymousId(parseCookies(header).get(ANONYMOUS_COOKIE_NAME)) : undefined;
+    if (header) return validAnonymousId(parseCookies(header).get(ANONYMOUS_COOKIE_NAME));
+
+    // a bare cookie store, which is what Next.js `cookies()` gives (`await` it first in Next.js 15 and later):
+    // `get(name)` returns `{ name, value }`, not the `Cookie` header text
+    if (typeof r.get === "function") {
+      const v = (r.get as (n: string) => unknown).call(request, ANONYMOUS_COOKIE_NAME);
+      return validAnonymousId(typeof v === "object" && v !== null ? (v as { value?: unknown }).value : v);
+    }
+    return undefined;
   } catch {
     return undefined;
   }
