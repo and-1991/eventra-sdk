@@ -6,6 +6,7 @@ import {
   MemoryStore,
   SharedStore,
 } from "./diagnostics";
+import { joinProcessExit, type Proc } from "./process-exit";
 import {
   anonymousIdFromRequest,
   createAnonymousId,
@@ -89,6 +90,13 @@ const LIVE_TAB_KEYS_MAX = 10_000;
 const IDENTIFY_HINT_AFTER = 50;
 
 let activeInstances = 0;
+let warnedMultipleInstances = false;
+
+// one instance fewer; the warning above can come again once none is left
+function instanceGone() {
+  activeInstances = Math.max(0, activeInstances - 1);
+  if (activeInstances === 0) warnedMultipleInstances = false;
+}
 
 // ================= RUNTIME =================
 type Runtime = "browser" | "node" | "edge" | "serverless" | "unknown";
@@ -934,7 +942,10 @@ export class Eventra {
     }
 
     activeInstances++;
-    if (activeInstances > 1 && typeof console !== "undefined") {
+    // once while several are alive, not for every new one (an app that makes one per request would print it
+    // on every request); after all of them are gone, a new crowd is reported again
+    if (activeInstances > 1 && !warnedMultipleInstances && typeof console !== "undefined") {
+      warnedMultipleInstances = true;
       console.warn(
         "Eventra: multiple SDK instances detected - duplicate timers and sends are possible",
       );
@@ -1066,7 +1077,7 @@ export class Eventra {
       // a constructor that fails must leave nothing behind: not a counted instance, not an open channel,
       // not a timer or a listener (a BroadcastChannel keeps a Node process alive for good)
       this.destroyed = true;
-      activeInstances = Math.max(0, activeInstances - 1);
+      instanceGone();
       for (const undo of [
         () => clearInterval(this.timer),
         () => this.leader?.destroy(),
@@ -1453,7 +1464,7 @@ export class Eventra {
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
-    activeInstances = Math.max(0, activeInstances - 1);
+    instanceGone();
 
     if (this.timer) clearInterval(this.timer);
 
@@ -2123,94 +2134,38 @@ export class Eventra {
   }
 
   private setupProcessExit() {
-    type Proc = {
-      pid?: number;
-      on: (event: string, listener: (...args: unknown[]) => void) => void;
-      once: (event: string, listener: (...args: unknown[]) => void) => void;
-      prependOnceListener?: (event: string, listener: (...args: unknown[]) => void) => void;
-      exit?: (code?: number) => void;
-      off?: (event: string, listener: (...args: unknown[]) => void) => void;
-      listenerCount?: (event: string) => number;
-      kill?: (pid: number, signal: string) => void;
-    };
     const proc = (globalThis as { process?: Proc }).process;
     if (!proc?.on) return;
 
-    // Registering any handler cancels Node's default "exit on SIGINT/SIGTERM". So by default the SDK behaves
-    // like that default: when nobody else listens to the signal, it flushes (bounded by shutdownTimeoutMs) and
-    // then re-raises the signal so the process ends as it would have without the SDK. When the app has its own
-    // listener, the SDK only flushes and the app owns its shutdown. Whether others listen is decided when the
-    // signal arrives, not after the flush: an app that uses `process.once` or NestJS shutdown hooks removes its
-    // listener while it shuts down, and a re-raise then would cut that shutdown off. The SDK's own listener is
-    // put first, so at that moment every other listener is still registered. `exitOnSignal: false` turns the
-    // re-raise off (flush only).
-    const exitOnSignal = this.options.exitOnSignal !== false;
-    const onSignal = (signal: string) => () => {
-      // a once-listener has removed itself already when emitted; removing it here too makes the count below
-      // everyone else whichever way this handler was called
-      proc.off?.(signal, handlers[signal]);
-      const othersAtSignal = (proc.listenerCount?.(signal) ?? 0) > 0;
-      void this.shutdown().finally(() => {
-        if (!exitOnSignal || othersAtSignal) return;
-        const othersListening = (proc.listenerCount?.(signal) ?? 0) > 0;
-        if (othersListening) return;
-        if (proc.pid === 1 && proc.exit) {
-          // PID 1 (a container without an init) ignores a signal it has no handler for, so a re-raise would do
-          // nothing: exit with the code the signal would have given
-          proc.exit(128 + (signal === "SIGINT" ? 2 : 15));
+    // one set of process listeners for every instance (process-exit.ts): the signals flush and shut down
+    // all of them, then re-raise as Node would have; beforeExit delivers what a script left queued
+    const leave = joinProcessExit(proc, {
+      shutdown: () => this.shutdown(),
+      exitOnSignal: this.options.exitOnSignal !== false,
+      // the hub stops calling an instance once it is destroyed (destroy() leaves)
+      beforeExit: (again) => {
+        if (!this.queue.length) {
+          // `beforeExit` fires each time the loop drains, and a script can track more events after this
+          // one: keep listening
+          again();
           return;
         }
-        if (proc.kill && proc.pid !== undefined) {
-          proc.kill(proc.pid, signal);
-        }
-      });
-    };
-    // first in line, so the check above still sees every other listener (see the note above)
-    const listenFirst = (event: string, listener: () => void) =>
-      typeof proc.prependOnceListener === "function"
-        ? proc.prependOnceListener(event, listener)
-        : proc.once(event, listener);
-    const handlers: Record<string, () => void> = {
-      SIGINT: onSignal("SIGINT"),
-      SIGTERM: onSignal("SIGTERM"),
-    };
-
-    // A script that tracks something and then simply ends: the (unref'd) timer
-    // no longer keeps it alive, so deliver what is queued before it exits. The
-    // pending fetch keeps the loop alive until it settles.
-    const listenAgain = () => {
-      if (!this.destroyed) proc.once("beforeExit", onBeforeExit);
-    };
-    const onBeforeExit = () => {
-      if (!this.queue.length) {
-        // `beforeExit` fires each time the loop drains, and a script can track more events after this
-        // one: keep listening
-        listenAgain();
-        return;
-      }
-      // The process is ending: bound the flush like shutdown() does, so a hanging server or a long
-      // Retry-After cannot keep it alive for a minute. The deadline is lifted again afterwards in case
-      // the app schedules more work after the loop drained.
-      const own = this.shutdownDeadline === 0;
-      if (own) this.shutdownDeadline = Date.now() + this.shutdownBudget;
-      void this.flush().finally(() => {
-        // the limit stays while events are still queued: a flush the timer starts later must not run without it
-        // and hold the process while the server keeps failing
-        if (own && !this.shuttingDown && !this.queue.length) this.shutdownDeadline = 0;
-        // Only after a flush that delivered everything. When events are still queued the server is not
-        // taking them: trying again on every drain would keep the process alive for as long as it fails.
-        if (!this.queue.length) listenAgain();
-      });
-    };
-
-    listenFirst("SIGINT", handlers.SIGINT);
-    listenFirst("SIGTERM", handlers.SIGTERM);
-    proc.once("beforeExit", onBeforeExit);
-
-    this.exitHandlers.push(() => {
-      proc.off?.("SIGINT", handlers.SIGINT);
-      proc.off?.("SIGTERM", handlers.SIGTERM);
-      proc.off?.("beforeExit", onBeforeExit);
+        // The process is ending: bound the flush like shutdown() does, so a hanging server or a long
+        // Retry-After cannot keep it alive for a minute. The deadline is lifted again afterwards in case
+        // the app schedules more work after the loop drained.
+        const own = this.shutdownDeadline === 0;
+        if (own) this.shutdownDeadline = Date.now() + this.shutdownBudget;
+        void this.flush().finally(() => {
+          // the limit stays while events are still queued: a flush the timer starts later must not run without
+          // it and hold the process while the server keeps failing
+          if (own && !this.shuttingDown && !this.queue.length) this.shutdownDeadline = 0;
+          // Only after a flush that delivered everything. When events are still queued the server is not
+          // taking them: trying again on every drain would keep the process alive for as long as it fails.
+          if (!this.queue.length) again();
+        });
+      },
     });
+
+    this.exitHandlers.push(leave);
   }
 }

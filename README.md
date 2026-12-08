@@ -8,7 +8,7 @@
   <a href="https://www.npmjs.com/package/@eventra_dev/eventra-sdk"><img alt="npm version" src="https://img.shields.io/npm/v/@eventra_dev/eventra-sdk.svg?style=flat-square&color=blue"></a>
   <a href="https://www.npmjs.com/package/@eventra_dev/eventra-sdk"><img alt="npm downloads" src="https://img.shields.io/npm/dm/@eventra_dev/eventra-sdk.svg?style=flat-square&color=blue"></a>
   <a href="https://github.com/and-1991/eventra-sdk/actions/workflows/test.yml"><img alt="tests" src="https://img.shields.io/github/actions/workflow/status/and-1991/eventra-sdk/test.yml?branch=main&label=tests&style=flat-square&logo=vitest&logoColor=white"></a>
-  <img alt="tests passing" src="https://img.shields.io/badge/tests-452%20passing-brightgreen?style=flat-square&logo=vitest&logoColor=white">
+  <img alt="tests passing" src="https://img.shields.io/badge/tests-467%20passing-brightgreen?style=flat-square&logo=vitest&logoColor=white">
   <img alt="test suites" src="https://img.shields.io/badge/suites-30-brightgreen?style=flat-square">
   <img alt="coverage" src="https://img.shields.io/badge/coverage-100%25-brightgreen?style=flat-square&logo=vitest&logoColor=white">
   <img alt="node" src="https://img.shields.io/node/v/@eventra_dev/eventra-sdk?style=flat-square&color=darkgreen&logo=node.js&logoColor=white">
@@ -123,7 +123,7 @@ app.post("/invoices", (req: Request & { user?: { id: string } }, res) => {
 
 **Before sign-in (anonymous visitors).** In a browser the SDK gives every visitor an anonymous id (`anon_...`) and sends it with each event. The first event that carries it together with a user id tells Eventra who that visitor is; when the project has "Count visitors who have not signed in" turned on (Project settings), everything the visitor did before counts for that user, once, so nobody is counted twice. The id is kept in localStorage and in the first-party cookie `eventra_aid` (a year, `SameSite=Lax`), both only while `persistQueue` is on; with `persistQueue: false` it lives until the page is reloaded and no cookie is set. `reset()` also makes a new id, so the next person on that browser is not counted for the user who left. Both storages need the same consent as the rest of your tracking storage: `anonymousIdCookie: false` keeps the cookie out, `anonymousId: false` sends no id at all.
 
-On a server the SDK cannot know the visitor, so name them from the request. `withRequest(req, userId)` reads the `eventra_aid` cookie of a Node or Express request, a Fetch `Request` or `Headers` (Next.js, Hono, Workers, Deno, Bun), a Next.js `cookies()` store (`await` it first in Next.js 15 and later: a Promise is not read) or the `Cookie` header text, and returns a tracker like `withUser()`. Do it where the user signs in, so that event carries both ids:
+On a server the SDK cannot know the visitor, so name them from the request. `withRequest(req, userId)` reads the `eventra_aid` cookie of a Node or Express request, a Fetch `Request` or `Headers` (Next.js, Hono, Workers, Deno, Bun), a Next.js `cookies()` store (`await` it first in Next.js 15 and later: a Promise is not read, and the SDK warns once when it gets one) or the `Cookie` header text, and returns a tracker like `withUser()`. Do it where the user signs in, so that event carries both ids:
 
 ```ts
 app.post("/login", async (req, res) => {
@@ -447,6 +447,8 @@ On `SIGINT`/`SIGTERM` the SDK flushes its queue (within `shutdownTimeoutMs`). Re
 - **Nobody else listens to the signal** (a plain Express server, for example): after the flush the SDK re-raises the signal and the process ends as it would have without the SDK, so `docker stop` or a Kubernetes rollout does not wait for `SIGKILL`. When the process is PID 1 in a container (no init such as `tini`), where a re-raised signal would be ignored, it exits with code 130 (`SIGINT`) or 143 (`SIGTERM`) instead.
 - **Your app has its own listener** (your own `process.on("SIGTERM")`, `process.once`, NestJS `enableShutdownHooks()`): the SDK only flushes and your app owns its shutdown. This is decided when the signal arrives (the SDK's listener runs first), so a listener that removes itself while it shuts down is never cut off by a re-raise.
 
+All live instances share one `SIGINT`, one `SIGTERM` and one `beforeExit` listener, so making several (or one per request without `destroy()`) does not pile up listeners; on a signal every instance flushes before the signal is re-raised, and one instance with `exitOnSignal: false` turns the re-raise off for all. Several instances alive at once are reported with one warning, not one per instance.
+
 A `process.on`/`process.once` listener of your own replaces Node's default exit, and the SDK does not re-raise next to it, so that listener has to end the process itself. Awaiting `shutdown()` alone leaves the process running:
 
 ```ts
@@ -546,7 +548,7 @@ Eventra SDK includes:
 
 **Mutation testing** (`pnpm test:mutation`, Stryker over all of `src/client.ts` and `src/diagnostics.ts`, about 30 minutes): 84.6% of mutants killed (2026-11-16), the build breaks below 80%. `tests/accuracy.test.ts` pins what decides whether an event reaches the server once and under its catalog name: name and user id cleaning and cutting, idempotency keys in every runtime, UTF-8 payload size, which saved events are read back, Retry-After, the size and depth limits of properties, what each server answer does to a batch, keepalive, and events shared between tabs. Mutants that cannot change behaviour are marked in the code with `// Stryker disable` and the reason.
 
-452 vitest tests across 30 files (plus 10 Playwright tests in a real browser) cover the entire delivery pipeline:
+467 vitest tests across 31 files (plus 10 Playwright tests in a real browser) cover the entire delivery pipeline:
 
 - `track()` validation - name length, userId truncation, properties depth/size, idempotency keys
 - Users - `identify()`, `reset()` and `withUser()`, which user wins, keeping the user across reloads and tabs and per API key, ignoring `identify()` outside a browser and React Native, ids that name nobody, the development hint

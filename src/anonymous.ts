@@ -81,8 +81,28 @@ function headerValue(headers: unknown, name: string): string | undefined {
  * a Fetch `Request` or `Headers`, a Next.js `cookies()` store (awaited in Next.js 15 and later), or the raw `Cookie` header text. Returns
  * `undefined` when there is no usable id, and never throws.
  */
+let warnedPromise = false;
+
+const isThenable = (value: unknown): boolean =>
+  value !== null &&
+  (typeof value === "object" || typeof value === "function") &&
+  typeof (value as { then?: unknown }).then === "function";
+
+// Next.js 15 made `cookies()` async: passing it without `await` used to give no id, silently, on every request
+function warnPromise() {
+  if (warnedPromise || typeof console === "undefined") return;
+  warnedPromise = true;
+  console.warn(
+    "Eventra: anonymousIdFromRequest() / withRequest() got a Promise, so the visitor's anonymous id is not read - in Next.js 15 and later pass `await cookies()`",
+  );
+}
+
 export function anonymousIdFromRequest(request: unknown): string | undefined {
   try {
+    if (isThenable(request)) {
+      warnPromise();
+      return undefined;
+    }
     if (typeof request === "string") {
       return validAnonymousId(parseCookies(request).get(ANONYMOUS_COOKIE_NAME));
     }
@@ -91,7 +111,8 @@ export function anonymousIdFromRequest(request: unknown): string | undefined {
 
     // a parsed cookies object (cookie-parser, Next.js `cookies()`, Hono, Fastify)
     const jar = r.cookies;
-    if (jar !== null && typeof jar === "object") {
+    if (isThenable(jar)) warnPromise();
+    else if (jar !== null && typeof jar === "object") {
       const j = jar as { get?: unknown } & Record<string, unknown>;
       const v = typeof j.get === "function" ? (j.get as (n: string) => unknown).call(jar, ANONYMOUS_COOKIE_NAME) : j[ANONYMOUS_COOKIE_NAME];
       // Next.js returns { name, value }
