@@ -121,7 +121,7 @@ app.post("/invoices", (req: Request & { user?: { id: string } }, res) => {
 
 **Which user an event gets:** the `userId` passed to `track()` first (`null` sends the event without a user; an empty or blank one counts as not given), then the user of `withUser()`, then the one of `identify()`. The user is fixed when `track()` is called, so an event tracked just before `reset()` keeps its user.
 
-**Before sign-in (anonymous visitors).** In a browser the SDK gives every visitor an anonymous id (`anon_...`) and sends it with each event. The first event that carries it together with a user id tells Eventra who that visitor is; when the project has "Count visitors who have not signed in" turned on (Project settings), everything the visitor did before counts for that user, once, so nobody is counted twice. The id is kept in localStorage and in the first-party cookie `eventra_aid` (a year, `SameSite=Lax`), both only while `persistQueue` is on; with `persistQueue: false` it lives until the page is reloaded and no cookie is set. `reset()` also makes a new id, so the next person on that browser is not counted for the user who left. Both storages need the same consent as the rest of your tracking storage: `anonymousIdCookie: false` keeps the cookie out, `anonymousId: false` sends no id at all.
+**Before sign-in (anonymous visitors).** In a browser the SDK gives every visitor an anonymous id (`anon_...`) and sends it with each event. The first event that carries it together with a user id tells Eventra who that visitor is; when the project has "Count visitors who have not signed in" turned on (Project settings), everything the visitor did before counts for that user, once, so nobody is counted twice. The id is kept in localStorage and in the first-party cookie `eventra_aid` (a year, `Path=/`, `SameSite=Lax`, `Secure` on https), both only while `persistQueue` is on; with `persistQueue: false` it lives until the page is reloaded and no cookie is set. `reset()` also makes a new id, so the next person on that browser is not counted for the user who left. Both storages need the same consent as the rest of your tracking storage: `anonymousIdCookie: false` keeps the cookie out, `anonymousId: false` sends no id at all.
 
 On a server the SDK cannot know the visitor, so name them from the request. `withRequest(req, userId)` reads the `eventra_aid` cookie of a Node or Express request, a Fetch `Request` or `Headers` (Next.js, Hono, Workers, Deno, Bun), a Next.js `cookies()` store (`await` it first in Next.js 15 and later: a Promise is not read, and the SDK warns once when it gets one) or the `Cookie` header text, and returns a tracker like `withUser()`. Do it where the user signs in, so that event carries both ids:
 
@@ -133,7 +133,7 @@ app.post("/login", async (req, res) => {
 });
 ```
 
-`withUser(userId, { anonymousId })` and `track(name, { userId, anonymousId })` take the id by hand, and `anonymousIdFromRequest(req)` (exported) reads it for you. An id that is not 8-64 characters of `A-Z a-z 0-9 _ -` is not sent. The first link of an anonymous id wins: a second user who signs in on the same browser counts for themselves and the link stays with the first, and several browsers of one user all merge into that user. `getAnonymousId()` returns the id of the browser. An SDK older than this sends no anonymous id and counts exactly as before. If the API you send to does not know the anonymous id yet (an older one, or one rolled back), it refuses the batch with a 400; the SDK then sends the same events once more without the id and stops sending it for the rest of the page, so no events are lost.
+`withUser(userId, { anonymousId })` and `track(name, { userId, anonymousId })` take the id by hand, and `anonymousIdFromRequest(req)` (exported, with the cookie name as `ANONYMOUS_COOKIE_NAME`) reads it for you. An id that is not 8-64 characters of `A-Z a-z 0-9 _ -` is not sent. The first link of an anonymous id wins: a second user who signs in on the same browser counts for themselves and the link stays with the first, and several browsers of one user all merge into that user. `getAnonymousId()` returns the id of the browser. An SDK older than this sends no anonymous id and counts exactly as before. If the API you send to does not know the anonymous id yet (an older one, or one rolled back), it refuses the batch with a 400 or 422; the SDK then sends the same events once more without the id and stops sending it for the rest of the page, so no events are lost.
 
 **Your responsibilities.** You decide what is sent and you are the controller of your end users' data (Eventra is your processor, see its Privacy Policy and Terms of Use). The anonymous id is a persistent identifier stored on the visitor's device, in `localStorage` and in the cookie `eventra_aid`, so where the law requires consent before that, collect it first and create the tracker afterwards (or construct it with `persistQueue: false`, `anonymousIdCookie: false` or `anonymousId: false`). Give your users the notices the law requires, turn on "Count visitors who have not signed in" in a project only where you may lawfully do so, send an internal or hashed id and no names, emails or other sensitive personal data, and handle your users' requests (to remove a user id and the anonymous ids linked to it from a project, email Eventra).
 
@@ -399,12 +399,12 @@ const tracker = new Eventra({
 | option | description |
 | ------------- | --------------------------- |
 | apiKey | Project API key (required). Create it with `SDK` access in the dashboard (a key made for the CLI is refused with 403) |
-| endpoint | Ingest batch URL |
-| flushInterval | Flush interval (ms) |
+| endpoint | Ingest batch URL (default: `https://api.eventra.dev/api/v1/ingest/batch`) |
+| flushInterval | Flush interval (ms, default: 2000) |
 | maxBatchSize | Events per batch (default: 50, at most 500 - the most the ingest API accepts in one request) |
-| maxQueueSize | Max buffer size |
-| maxRetries | Total delivery attempts per batch (default: 3) |
-| retryBaseDelayMs | Base delay for exponential backoff (ms) |
+| maxQueueSize | Max buffer size (default: 10000) |
+| maxRetries | Total delivery attempts per batch (default: 3, at most 20; `0` still makes one attempt) |
+| retryBaseDelayMs | Base delay for exponential backoff (ms, default: 300; each wait is capped at 30 s) |
 | maxPayloadBytes | Max serialized batch size (default: 60000) |
 | fetchImpl | Custom `fetch` (Node without native fetch, tests) |
 | autoFlushOnExit | Node / serverless, default `true`: flush what is queued when the script ends by itself (`beforeExit`, bounded by `shutdownTimeoutMs`) and on `SIGINT`/`SIGTERM`. `process.exit()` and a crash do not run it, so call `await tracker.shutdown()` first |
@@ -420,7 +420,7 @@ const tracker = new Eventra({
 | anonymousIdCookie | Also keep the anonymous id in the first-party cookie `eventra_aid` so your server can read it with `withRequest()` (browser only, default: `true`, only while `persistQueue` is on). `false` sets no cookie |
 | identifyHint | Warn once when none of the first 50 events has a user id (default: `true`): in a browser bundle not built for production, on a server only with `NODE_ENV=development`, never in test runs. `false` for an app without signed-in users. See [Identify users](#identify-users) |
 
-An option with an invalid value (for example `maxBatchSize: 0` or `NaN`, an empty `endpoint`) is ignored with one console warning and the default is used. Callbacks such as `onEventsDropped` and `onDeliveryFailed` can throw or reject without affecting the SDK. Draining a large queue (hundreds of thousands of events) takes time in proportion to its size. Some values are refused at once instead: an `apiKey` with characters a header cannot carry, a `fetchImpl` that is not a function. `endpoint` that is not a URL, an unknown `multiTabMode`, a `diagnostics` or `identifyHint` that is not `true` or `false`, a fractional `maxBatchSize` or `maxQueueSize`, a `maxBatchSize` above 500 (500 is used), and a `maxRetries` above 20 are reported with a warning and replaced. A `userId` that is `NaN` or infinite is no user id.
+An option with an invalid value (for example `maxBatchSize: 0` or `NaN`, an empty `endpoint`) is ignored with one console warning and the default is used. Callbacks such as `onEventsDropped` and `onDeliveryFailed` can throw or reject without affecting the SDK. Draining a large queue (hundreds of thousands of events) takes time in proportion to its size. Some values are refused at once instead: an `apiKey` with characters a header cannot carry, a `fetchImpl` that is not a function. `endpoint` that is not a URL, an unknown `multiTabMode`, a `diagnostics`, `identifyHint`, `anonymousId` or `anonymousIdCookie` that is not `true` or `false`, a fractional `maxBatchSize` or `maxQueueSize`, a `maxBatchSize` above 500 (500 is used), and a `maxRetries` above 20 (the default 3 is used) are reported with a warning and replaced. A `userId` that is `NaN` or infinite is no user id.
 
 ---
 
@@ -544,14 +544,15 @@ Eventra SDK includes:
 
 ## Test Coverage
 
-**100% statement/branch/function/line coverage** (v8 provider, `pnpm test:coverage`).
+**100% statement/function/line coverage, 99.89% branch coverage** (v8 provider, `pnpm test:coverage`).
 
-**Mutation testing** (`pnpm test:mutation`, Stryker over all of `src/client.ts` and `src/diagnostics.ts`, about 30 minutes): 84.6% of mutants killed (2026-11-16), the build breaks below 80%. `tests/accuracy.test.ts` pins what decides whether an event reaches the server once and under its catalog name: name and user id cleaning and cutting, idempotency keys in every runtime, UTF-8 payload size, which saved events are read back, Retry-After, the size and depth limits of properties, what each server answer does to a batch, keepalive, and events shared between tabs. Mutants that cannot change behaviour are marked in the code with `// Stryker disable` and the reason.
+**Mutation testing** (`pnpm test:mutation`, Stryker over all of `src/client.ts`, `src/diagnostics.ts` and `src/anonymous.ts`, about 30 minutes): 84.6% of mutants killed (2026-11-16, before `src/anonymous.ts` was added), the build breaks below 80%. `tests/accuracy.test.ts` pins what decides whether an event reaches the server once and under its catalog name: name and user id cleaning and cutting, idempotency keys in every runtime, UTF-8 payload size, which saved events are read back, Retry-After, the size and depth limits of properties, what each server answer does to a batch, keepalive, and events shared between tabs. Mutants that cannot change behaviour are marked in the code with `// Stryker disable` and the reason.
 
 467 vitest tests across 31 files (plus 10 Playwright tests in a real browser) cover the entire delivery pipeline:
 
 - `track()` validation - name length, userId truncation, properties depth/size, idempotency keys
 - Users - `identify()`, `reset()` and `withUser()`, which user wins, keeping the user across reloads and tabs and per API key, ignoring `identify()` outside a browser and React Native, ids that name nobody, the development hint
+- Anonymous id - made once per browser, kept in `localStorage` and the `eventra_aid` cookie, shared by tabs and renewed by `reset()`, read from every request shape by `withRequest()`/`anonymousIdFromRequest()`, resent without it to an API that refuses it
 - Batching - auto-flush at `maxBatchSize`, periodic flush via timer, queue overflow drop
 - Retry & backoff - 429, 5xx, network errors, no-retry on 4xx, fetch timeout/abort
 - Circuit breaker - opens after 5 consecutive failed batches (each one after its retries), cools down, resets on success
