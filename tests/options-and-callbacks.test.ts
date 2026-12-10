@@ -159,7 +159,7 @@ describe("flush() while a running flush fails unexpectedly", () => {
     const { sdk, calls } = make({});
     sdk.track("a");
     (sdk as unknown as { flushPromise: Promise<void> }).flushPromise = Promise.reject(new Error("unexpected"));
-    await expect(sdk.flush()).resolves.toBeUndefined();
+    await expect(sdk.flush()).resolves.toEqual({ delivered: expect.any(Number), pending: expect.any(Number) });
     expect(calls).toHaveLength(1);
   });
 });
@@ -208,7 +208,7 @@ describe("a custom fetch that ignores the abort signal", () => {
       sdk.track("a");
       const done = sdk.flush();
       await vi.advanceTimersByTimeAsync(6000);
-      await expect(done).resolves.toBeUndefined();
+      await expect(done).resolves.toEqual({ delivered: expect.any(Number), pending: expect.any(Number) });
     } finally {
       vi.useRealTimers();
     }
@@ -220,7 +220,7 @@ describe("a custom fetch that ignores the abort signal", () => {
     }) as unknown as typeof fetch;
     const { sdk } = make({ fetchImpl, maxRetries: 1 });
     sdk.track("a");
-    await expect(sdk.flush()).resolves.toBeUndefined();
+    await expect(sdk.flush()).resolves.toEqual({ delivered: expect.any(Number), pending: expect.any(Number) });
   });
 });
 
@@ -239,7 +239,7 @@ describe("the reply body", () => {
       const fetchImpl = (async () => ({ status: 200, ok: true, body })) as unknown as typeof fetch;
       const { sdk, calls } = make({ fetchImpl });
       sdk.track("a");
-      await expect(sdk.flush()).resolves.toBeUndefined();
+      await expect(sdk.flush()).resolves.toEqual({ delivered: expect.any(Number), pending: expect.any(Number) });
       expect(calls).toHaveLength(0);
     }
   });

@@ -256,7 +256,7 @@ describe("in a browser", () => {
       let sdk!: Eventra;
       expect(() => (sdk = make({ multiTabMode: "leader" }).sdk)).not.toThrow();
       sdk.track("a");
-      await expect(sdk.flush()).resolves.toBeUndefined();
+      await expect(sdk.flush()).resolves.toEqual({ delivered: expect.any(Number), pending: expect.any(Number) });
     } finally {
       Object.defineProperty(globalThis, "localStorage", { configurable: true, writable: true, value: env.storage });
     }

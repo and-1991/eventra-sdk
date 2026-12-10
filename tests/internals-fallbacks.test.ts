@@ -198,7 +198,7 @@ describe("send() — AbortController unavailable", () => {
       active.push(sdk);
 
       sdk.track("a");
-      await expect(sdk.flush()).resolves.toBeUndefined();
+      await expect(sdk.flush()).resolves.toEqual({ delivered: expect.any(Number), pending: expect.any(Number) });
       // fetch was never reached — AbortController blew up before it
       expect(calls.length).toBe(0);
     } finally {

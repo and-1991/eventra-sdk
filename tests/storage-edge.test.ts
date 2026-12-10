@@ -33,7 +33,7 @@ describe("Storage — corrupted / blocked persistence", () => {
     });
     active.push(sdk);
 
-    await expect(sdk.flush()).resolves.toBeUndefined();
+    await expect(sdk.flush()).resolves.toEqual({ delivered: expect.any(Number), pending: expect.any(Number) });
     expect(calls.length).toBe(0); // nothing recovered — corrupted value discarded
   });
 

@@ -8,7 +8,7 @@
   <a href="https://www.npmjs.com/package/@eventra_dev/eventra-sdk"><img alt="npm version" src="https://img.shields.io/npm/v/@eventra_dev/eventra-sdk.svg?style=flat-square&color=blue"></a>
   <a href="https://www.npmjs.com/package/@eventra_dev/eventra-sdk"><img alt="npm downloads" src="https://img.shields.io/npm/dm/@eventra_dev/eventra-sdk.svg?style=flat-square&color=blue"></a>
   <a href="https://github.com/and-1991/eventra-sdk/actions/workflows/test.yml"><img alt="tests" src="https://img.shields.io/github/actions/workflow/status/and-1991/eventra-sdk/test.yml?branch=main&label=tests&style=flat-square&logo=vitest&logoColor=white"></a>
-  <img alt="tests passing" src="https://img.shields.io/badge/tests-467%20passing-brightgreen?style=flat-square&logo=vitest&logoColor=white">
+  <img alt="tests passing" src="https://img.shields.io/badge/tests-486%20passing-brightgreen?style=flat-square&logo=vitest&logoColor=white">
   <img alt="test suites" src="https://img.shields.io/badge/suites-31-brightgreen?style=flat-square">
   <img alt="coverage" src="https://img.shields.io/badge/coverage-100%25-brightgreen?style=flat-square&logo=vitest&logoColor=white">
   <img alt="node" src="https://img.shields.io/node/v/@eventra_dev/eventra-sdk?style=flat-square&color=darkgreen&logo=node.js&logoColor=white">
@@ -32,7 +32,7 @@ Eventra helps you:
 
 Eventra SDK is:
 
-- Lightweight (~minimal overhead)
+- Lightweight (about 11 KB minified and gzipped, no dependencies)
 - Runtime-aware (Browser, Node, Edge, Serverless)
 - Resilient (batching + retry + circuit breaker)
 - Durable (browser persistence)
@@ -71,7 +71,12 @@ tracker.track("checkout.completed", {
 });
 ```
 
-That's it.
+That's it. Two things every app needs:
+
+- **One tracker per app.** Create it once, in a module of its own, and import it where you track. A new tracker per render or per request adds timers and listeners each time.
+- **On serverless and edge, `await tracker.flush()` before the response ends** (or hand it to `waitUntil`), as in [Serverless](#serverless-important). The platform may freeze the function as soon as it returns.
+
+To send nothing in development, tests or before consent, create it with `enabled: false` (see [Turning it off](#turning-it-off)).
 
 By default, events are sent to `https://api.eventra.dev/api/v1/ingest/batch`.
 
@@ -151,9 +156,9 @@ Eventra SDK adapts automatically:
 | ----------- | -------------------------------------- |
 | Browser     | batching + persistence + retry         |
 | Node.js     | batching + retry                       |
-| Serverless (AWS Lambda only) | immediate flush + retry |
-| Edge        | batching + retry                       |
-| Anything else (e.g. Cloudflare Workers) | not distinctly detected - falls back to the same batching + retry path as Node.js |
+| Serverless (AWS Lambda only) | a send starts on each `track()` + retry; still `await tracker.flush()` before returning |
+| Edge (Vercel Edge, Cloudflare Workers) | batching + retry; the timer starts with the first event, so a tracker made at module level is allowed |
+| Anything else | batching + retry, the timer starting with the first event |
 
 No config needed.
 
@@ -181,6 +186,34 @@ tracker.track("app.loaded");
 ```
 
 Event names lose NUL, line breaks and half-surrogates (the server removes them too), are trimmed, cut to 64 characters and trimmed again, `userId` is cut to 120 (API limits); a cut never leaves half of an emoji, so the name is the one the CLI catalog holds. A numeric `userId` is written out as text, and `null` or an object means no user id (`null` also overrides a user set by `identify()` or `withUser()`). `properties` are copied when you call `track()`, so changing the object afterwards does not change the event. `track()` never throws: an empty name, or properties that exceed the depth/size limits, are dropped silently and reported via `onEventsDropped` instead. A properties object with more than 50,000 values in all is refused as soon as its keys are listed, without walking it (listing the keys of a huge object is the only cost left: about 0.35 s for a million).
+
+### Properties on every event
+
+```ts
+const tracker = new Eventra({
+  apiKey: "...",
+  defaultProperties: { appVersion: "1.4.0", environment: "production" },
+});
+
+// later, for example after a feature flag loads
+tracker.setDefaultProperties({ appVersion: "1.4.0", environment: "production", checkoutV2: true });
+```
+
+They are added to every event; a property of the event itself with the same name wins. `setDefaultProperties()` replaces the earlier ones (`{}` clears them) and keeps a copy. Invalid ones (not a plain object, too large or too deep) are ignored with a warning, and the previous ones stay. The size limit applies to an event's properties together with these.
+
+### Typed event names
+
+```ts
+type AppEvent = "checkout.completed" | "signup.started" | "export.downloaded";
+
+export const tracker = new Eventra<AppEvent>({ apiKey: "..." });
+
+tracker.track("checkout.completed");   // ok
+tracker.track("checkout.complete");    // type error: not an AppEvent
+tracker.withUser(id).track("signup.started");
+```
+
+Without a type argument `track()` takes any string. The Eventra CLI finds the calls of a typed tracker the same way.
 
 ---
 
@@ -246,7 +279,7 @@ tracker.track("error.occurred", {
 - NestJS services 
 - Express APIs 
 - Edge runtimes 
-- Serverless (AWS Lambda is auto-detected and flushes immediately; on Vercel and other platforms call `await tracker.flush()` yourself, as in the example below)
+- Serverless (on every platform, AWS Lambda included, `await tracker.flush()` before the handler returns, as in the example below)
 - Bun / Deno (not tested)
 
 The browser mode (persistence, tab-close flush) is used only when `window` and `document` both have `addEventListener`. A global `window` without them (React Native, Deno 1.x) does not count as a browser, so the constructor does not throw there; the queue then lives in memory.
@@ -275,6 +308,17 @@ tracker.reset();
 - persistence (localStorage)
 - one user for every following event, kept across reloads and tabs (see [Identify users](#identify-users))  
 - flush on tab close (`fetch` with `keepalive`)
+
+In Next.js (and anything with hot reload), keep the one tracker on `globalThis`, so a reload of the module does not make a second one with its own timer:
+
+```ts
+// lib/eventra.ts
+import "client-only"; // optional: a build error if a server component imports it
+import { Eventra } from "@eventra_dev/eventra-sdk";
+
+const g = globalThis as typeof globalThis & { __eventra?: Eventra };
+export const tracker = (g.__eventra ??= new Eventra({ apiKey: process.env.NEXT_PUBLIC_EVENTRA_API_KEY! }));
+```
 
 By default (`multiTabMode: "independent"`) every open tab shares its pending events with the others, so the events of a tab that closes are not lost. An event another open tab just announced is left to that tab for 15 seconds (it sends within its flush interval and tells the others); only after that does another tab send it, for example when the first tab was closed. Events read back from storage (an earlier page, a closed tab) are sent at once. An event keeps the same idempotency key in every tab, so it is counted once even if two tabs send it. Use `"leader"` to have one tab send for all of them.
 
@@ -354,7 +398,8 @@ export default async function handler(req, res) {
 }
 ```
 
-- AWS Lambda is detected automatically and flushes right away; on Vercel and other platforms the SDK batches on a timer, so always `await tracker.flush()` before the response ends
+- always `await tracker.flush()` before the response ends, on every platform. On AWS Lambda a send starts with each `track()`, but nothing waits for it: Lambda freezes the function once the handler returns, and `beforeExit` never runs there
+- on Vercel and Cloudflare Workers you can pass the flush to `waitUntil` instead of waiting for it, so the response is not held back: `ctx.waitUntil(tracker.flush())` in a Worker, `waitUntil(tracker.flush())` from `@vercel/functions`
 - retry
 - optimized for short-lived environments
 - `identify()` is ignored here, use `withUser()` (see [Identify users](#identify-users))
@@ -402,13 +447,15 @@ const tracker = new Eventra({
 | endpoint | Ingest batch URL (default: `https://api.eventra.dev/api/v1/ingest/batch`) |
 | flushInterval | Flush interval (ms, default: 2000) |
 | maxBatchSize | Events per batch (default: 50, at most 500 - the most the ingest API accepts in one request) |
-| maxQueueSize | Max buffer size (default: 10000) |
+| maxQueueSize | Most events waiting to be sent (default: 10000). While the queue is full a new event is dropped and reported to `onEventsDropped` |
 | maxRetries | Total delivery attempts per batch (default: 3, at most 20; `0` still makes one attempt) |
 | retryBaseDelayMs | Base delay for exponential backoff (ms, default: 300; each wait is capped at 30 s) |
 | maxPayloadBytes | Max serialized batch size (default: 60000) |
 | fetchImpl | Custom `fetch` (Node without native fetch, tests) |
 | autoFlushOnExit | Node / serverless, default `true`: flush what is queued when the script ends by itself (`beforeExit`, bounded by `shutdownTimeoutMs`) and on `SIGINT`/`SIGTERM`. `process.exit()` and a crash do not run it, so call `await tracker.shutdown()` first |
-| disableTimer | Disable periodic flush timer |
+| defaultProperties | Properties sent with every event; a property of the event wins. Change them with `setDefaultProperties()`. See [Properties on every event](#properties-on-every-event) |
+| enabled | `false` makes a tracker that does nothing: no requests, timers, storage or cookie, no `apiKey` needed, and every method is safe to call (default: `true`). See [Turning it off](#turning-it-off) |
+| disableTimer | No periodic send: events go out when a batch fills up and on `flush()` / `shutdown()` (default: `false`). On an edge runtime the timer starts with the first event anyway, never at module load |
 | onEventsDropped | Called when events are dropped (queue full, an invalid event, or a single event above `maxPayloadBytes`), normally once per dropped event, so the count is 1; when a saved queue is trimmed at load, the number removed |
 | onDeliveryFailed | Callback on permanent ingest errors (4xx except 429). The whole rejected batch is dropped, including events that were valid, because the server does not say which one it refused. The first time it happens the SDK also logs one console warning with the status and what to check (the API key for 401 and 403, the endpoint for 404), so a wrong or revoked key is not silent. A single event above `maxPayloadBytes` is reported here too, with status `413`, besides `onEventsDropped` |
 | multiTabMode | `"independent"` (default) or `"leader"` (browser only) |
@@ -420,15 +467,33 @@ const tracker = new Eventra({
 | anonymousIdCookie | Also keep the anonymous id in the first-party cookie `eventra_aid` so your server can read it with `withRequest()` (browser only, default: `true`, only while `persistQueue` is on). `false` sets no cookie |
 | identifyHint | Warn once when none of the first 50 events has a user id (default: `true`): in a browser bundle not built for production, on a server only with `NODE_ENV=development`, never in test runs. `false` for an app without signed-in users. See [Identify users](#identify-users) |
 
-An option with an invalid value (for example `maxBatchSize: 0` or `NaN`, an empty `endpoint`) is ignored with one console warning and the default is used. Callbacks such as `onEventsDropped` and `onDeliveryFailed` can throw or reject without affecting the SDK. Draining a large queue (hundreds of thousands of events) takes time in proportion to its size. Some values are refused at once instead: an `apiKey` with characters a header cannot carry, a `fetchImpl` that is not a function. `endpoint` that is not a URL, an unknown `multiTabMode`, a `diagnostics`, `identifyHint`, `anonymousId` or `anonymousIdCookie` that is not `true` or `false`, a fractional `maxBatchSize` or `maxQueueSize`, a `maxBatchSize` above 500 (500 is used), and a `maxRetries` above 20 (the default 3 is used) are reported with a warning and replaced. A `userId` that is `NaN` or infinite is no user id.
+An option with an invalid value (for example `maxBatchSize: 0` or `NaN`, an empty `endpoint`) is ignored with one console warning and the default is used. Callbacks such as `onEventsDropped` and `onDeliveryFailed` can throw or reject without affecting the SDK. Draining a large queue (hundreds of thousands of events) takes time in proportion to its size. Some values are refused at once instead: an `apiKey` with characters a header cannot carry, a `fetchImpl` that is not a function. `endpoint` that is not a URL, invalid `defaultProperties`, an unknown `multiTabMode`, an `enabled`, `diagnostics`, `identifyHint`, `anonymousId` or `anonymousIdCookie` that is not `true` or `false`, a fractional `maxBatchSize` or `maxQueueSize`, a `maxBatchSize` above 500 (500 is used), and a `maxRetries` above 20 (the default 3 is used) are reported with a warning and replaced. A `userId` that is `NaN` or infinite is no user id.
+
+---
+
+## Turning it off
+
+```ts
+const key = process.env.NEXT_PUBLIC_EVENTRA_API_KEY;
+
+export const tracker = new Eventra({
+  apiKey: key ?? "",
+  // nothing is sent in development, in tests, or where the key is not set
+  enabled: Boolean(key) && process.env.NODE_ENV === "production",
+});
+```
+
+With `enabled: false` the tracker sends nothing and keeps nothing: no timer, no exit listeners, no `localStorage`, no anonymous id or cookie. `track()`, `identify()`, `withUser()`, `flush()` and `shutdown()` all work and do nothing, so the code that tracks needs no checks of its own. A missing key with `enabled` left on still throws, so a production build without its key fails loudly. To start tracking after consent, create the tracker at that moment.
 
 ---
 
 ## Manual Flush
 
 ```ts
-await tracker.flush();
+const { delivered, pending } = await tracker.flush();
 ```
+
+`flush()` resolves with how many events the API accepted while it ran (`delivered`) and how many are still queued (`pending`); it never rejects. `pending` above 0 means the API could not be reached, or the circuit breaker or a `Retry-After` wait held the events back: a later flush, the timer or `shutdown()` sends them.
 
 `flush()` also waits for a send that is already running (the timer, a full batch, or the per-call flush on serverless), so awaiting it in a serverless handler is enough. While the circuit breaker is open or a `Retry-After` wait is active it resolves without sending, and the events stay queued.
 
@@ -559,7 +624,9 @@ Eventra SDK includes:
 - Payload guards - multi-batch splitting, oversize event dropped via `onDeliveryFailed(413)`
 - Shutdown & destroy - flush ordering, timer teardown, idempotent shutdown, the `shutdownTimeoutMs` budget, signal handling (re-raise only when nobody else listens, PID 1, `exitOnSignal: false`)
 - Persisted queue - coalesced writes, 14-day maximum age, delivered-key filtering, cross-tab merge
-- Runtime detection - Node, Edge (`EdgeRuntime`), Serverless (AWS Lambda), unknown fallback, Node process exit handling
+- Runtime detection - Node, Edge (`EdgeRuntime`, Cloudflare Workers), Serverless (AWS Lambda), unknown fallback, Node process exit handling; on edge the timer starts with the first event
+- `enabled: false` - no requests, timers, warnings or apiKey, every method safe
+- `flush()` result (delivered and pending), `defaultProperties` / `setDefaultProperties()`, typed event names
 - Browser mode - persistence (with its size cap), leader election (including multi-tab lease races), BroadcastChannel sync, `fetch` keepalive, `pagehide` while a request is in flight, `pageshow` after a back/forward cache restore, a `window` that is not a browser
 - Storage edge cases - corrupted/blocked localStorage, quota exceeded, queue trimming
 - Internal fallbacks - `crypto.getRandomValues` (and a random id when there is no Web Crypto at all, as on Node 18), `Buffer`/string-length byte counting
@@ -589,8 +656,9 @@ pnpm --filter @eventra_dev/eventra-sdk test:coverage
   "events": [
     {
       "idempotencyKey": "550e8400-e29b-41d4-a716-446655440000",
-      "name": "user_signup",
+      "name": "user.signed_up",
       "userId": "user_123",
+      "anonymousId": "anon_9b2f6c1e-4d3a-4f7e-8a5b-2c1d0e9f8a7b",
       "timestamp": "2026-03-12T10:00:00Z",
       "properties": {}
     }

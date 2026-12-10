@@ -72,7 +72,7 @@ describe("flush() while another flush is in flight", () => {
     }) as unknown as typeof fetch;
     const sdk = make(fetchImpl, { maxBatchSize: 1, maxRetries: 0 });
     sdk.track("a");
-    await expect(sdk.flush()).resolves.toBeUndefined();
+    await expect(sdk.flush()).resolves.toEqual({ delivered: expect.any(Number), pending: expect.any(Number) });
   });
 });
 
@@ -90,7 +90,7 @@ describe("properties are snapshotted at track() time", () => {
     props.self = props;
     (props.nested as Record<string, unknown>).y = 2;
 
-    await expect(sdk.flush()).resolves.toBeUndefined();
+    await expect(sdk.flush()).resolves.toEqual({ delivered: expect.any(Number), pending: expect.any(Number) });
     const ev = JSON.parse(sent[0]).events[0];
     expect(ev.properties).toEqual({ a: 1, nested: { x: 1 } });
 
@@ -176,7 +176,7 @@ describe("an event that cannot be serialized", () => {
       timestamp: new Date().toISOString(),
     });
     sdk.track("fine");
-    await expect(sdk.flush()).resolves.toBeUndefined();
+    await expect(sdk.flush()).resolves.toEqual({ delivered: expect.any(Number), pending: expect.any(Number) });
     expect(failed).toHaveBeenCalledTimes(1);
     expect(JSON.parse(sent[0]).events.map((e: { name: string }) => e.name)).toEqual(["fine"]);
   });

@@ -1,4 +1,4 @@
-import { TrackerOptions, TrackEvent, SdkInfo, TrackOptions, EventraScope } from "./types";
+import { TrackerOptions, TrackEvent, SdkInfo, TrackOptions, EventraScope, FlushResult } from "./types";
 import {
   Diagnostics,
   DiagnosticsReport,
@@ -22,7 +22,7 @@ const SDK_NAME = "@eventra_dev/eventra-sdk";
 // `__EVENTRA_ENDPOINT__`/`__SDK_VERSION__` are build-time constants substituted
 // by the bundler (see tsup/vitest `define`). Under this package's test config
 // (vitest.config.ts) they're always statically defined to a truthy string, so
-// the `|| default` fallback below can't be exercised by any test — it only
+// the `|| default` fallback below can't be exercised by any test - it only
 // matters for a build that omits the define entirely.
 /* v8 ignore next 3 */
 const DEFAULT_ENDPOINT =
@@ -108,6 +108,8 @@ function detectRuntime(): Runtime {
   };
 
   if (g.EdgeRuntime) return "edge";
+  // Cloudflare Workers (workerd): no `EdgeRuntime`, and with nodejs_compat a `process.versions.node` as well
+  if ((g as { navigator?: { userAgent?: unknown } }).navigator?.userAgent === "Cloudflare-Workers") return "edge";
   if (hasBrowserEvents()) return "browser";
   if (g.process?.env?.AWS_LAMBDA_FUNCTION_NAME) return "serverless";
   if (g.process?.versions?.node) return "node";
@@ -364,7 +366,7 @@ function isDevelopment(server: boolean): boolean {
 }
 
 /**
- * Never throws — `track()` is called fire-and-forget from arbitrary call sites,
+ * Never throws - `track()` is called fire-and-forget from arbitrary call sites,
  * so a malformed name must degrade gracefully instead of crashing the caller.
  * Returns `null` for an empty name (event should be dropped); otherwise trims
  * and truncates to `MAX_EVENT_NAME`, matching the documented behavior.
@@ -726,7 +728,7 @@ class Leader {
         // This branch is only reached when isLeader was just flipped from
         // false to true. Whenever a tick() ends with isLeader false, the
         // check below (`!this.isLeader && this.heartbeat`) always clears
-        // `heartbeat` back to undefined in that same tick — so on entry
+        // `heartbeat` back to undefined in that same tick - so on entry
         // here it can never already be set.
         /* v8 ignore else */
         if (!this.heartbeat) {
@@ -848,7 +850,11 @@ function isRedirectError(err: unknown): boolean {
   return false;
 }
 
-export class Eventra {
+/**
+ * The Eventra tracker. `Eventra<AppEvent>` with a union of your event names makes `track()` accept only those
+ * (`new Eventra<"checkout.completed" | "signup.started">({ ... })`); the default takes any string.
+ */
+export class Eventra<E extends string = string> {
   private apiKey: string;
   private endpoint: string;
   private runtime: Runtime;
@@ -860,6 +866,10 @@ export class Eventra {
   private liveTabEvents = new Map<string, number>();
   private inFlight = false;
   private destroyed = false;
+  // events the API accepted, ever: flush() reports the difference over its own run
+  private deliveredCount = 0;
+  // sent with every event, under the event's own properties
+  private defaultProperties: Record<string, unknown> = {};
   private shuttingDown = false;
 
   private maxBatch: number;
@@ -873,6 +883,8 @@ export class Eventra {
   private diagnostics: Diagnostics;
 
   private timer?: ReturnType<typeof setInterval>;
+  // edge runtimes refuse a timer made while a module loads (Cloudflare Workers): it starts with the first event
+  private timerOnFirstEvent = false;
 
   private storage = new Storage();
   private leader: Leader | null = null;
@@ -930,6 +942,34 @@ export class Eventra {
   private identifyHintDone = false;
 
   constructor(options: TrackerOptions) {
+    // `enabled: false`: a tracker that does nothing (development, tests, no key in this environment, no consent)
+    if (options && typeof options === "object" && options.enabled === false) {
+      this.options = options;
+      this.apiKey = "";
+      this.destroyed = true;
+      // the fields every tracker has, set to what sends nothing: no method reaches a request on a destroyed tracker
+      this.endpoint = DEFAULT_ENDPOINT;
+      this.runtime = detectRuntime();
+      // never called: a destroyed tracker sends nothing
+      /* v8 ignore next */
+      this.fetch = () => Promise.reject(new Error("Eventra: disabled"));
+      this.maxBatch = 50;
+      this.maxQueue = 0;
+      this.maxPayloadBytes = DEFAULT_MAX_PAYLOAD_BYTES;
+      this.flushInterval = 2000;
+      this.retries = 0;
+      this.retryDelay = 0;
+      this.persistQueue = false;
+      this.diagnosticsEnabled = false;
+      this.diagnostics = new Diagnostics(new MemoryStore(), DIAGNOSTICS_KEY_PREFIX, uuidV4);
+      this.sdkInfo = { name: SDK_NAME, version: SDK_VERSION, runtime: this.runtime };
+      Object.defineProperty(this, "apiKey", { enumerable: false });
+      Object.defineProperty(this, "options", { enumerable: false });
+      return;
+    }
+    if (options && typeof options === "object" && options.enabled !== undefined && options.enabled !== true) {
+      warnOption("enabled", options.enabled, "true");
+    }
     if (!options || typeof options !== "object" || typeof options.apiKey !== "string" || !options.apiKey) {
       throw new Error("Eventra: apiKey required - new Eventra({ apiKey: \"...\" })");
     }
@@ -980,6 +1020,13 @@ export class Eventra {
         warnOption("identifyHint", options.identifyHint, "true");
       }
       this.identifyHintDone = options.identifyHint === false;
+      if (options.defaultProperties !== undefined) {
+        try {
+          this.defaultProperties = { ...validateProperties(options.defaultProperties) };
+        } catch (error) {
+          warn(`Eventra: defaultProperties ignored - ${(error as Error).message.replace(/^Eventra: /, "")}`);
+        }
+      }
       for (const name of ["anonymousId", "anonymousIdCookie"] as const) {
         if (options[name] !== undefined && typeof options[name] !== "boolean") warnOption(name, options[name], "true");
       }
@@ -1059,7 +1106,8 @@ export class Eventra {
       }
 
       if (!options.disableTimer) {
-        this.startTimer();
+        if (this.runtime === "edge" || this.runtime === "unknown") this.timerOnFirstEvent = true;
+        else this.startTimer();
       }
 
       if (this.runtime === "browser") {
@@ -1094,8 +1142,23 @@ export class Eventra {
     }
   }
 
-  track(name: string, options?: TrackOptions) {
+  track(name: E, options?: TrackOptions) {
     this.trackSafely(name, options, undefined);
+  }
+
+  /**
+   * Properties sent with every following event (`{ appVersion: "1.4.0", environment: "staging" }`); a property of
+   * the event itself wins over one of the same name. Replaces what was set before (also the `defaultProperties`
+   * option); `{}` clears them. Invalid properties (not a plain object, too large or too deep) are ignored with a
+   * warning and the previous ones are kept.
+   */
+  setDefaultProperties(properties: Record<string, unknown>): void {
+    if (this.destroyed) return;
+    try {
+      this.defaultProperties = { ...validateProperties(properties) };
+    } catch (error) {
+      warn(`Eventra: setDefaultProperties() ignored - ${(error as Error).message.replace(/^Eventra: /, "")}`);
+    }
   }
 
   /**
@@ -1157,7 +1220,7 @@ export class Eventra {
    * this instance's queue, so making one per request is cheap. `undefined`, `null` or an invalid id give events
    * without a user (never the user of `identify()`), so `withUser(req.user?.id)` works for signed-out requests.
    */
-  withUser(userId: string | number | null | undefined, options?: { anonymousId?: string | null }): EventraScope {
+  withUser(userId: string | number | null | undefined, options?: { anonymousId?: string | null }): EventraScope<E> {
     let id: string | undefined;
     if (userId !== undefined && userId !== null) {
       id = identifiedUserId(userId);
@@ -1172,7 +1235,7 @@ export class Eventra {
     // the visitor of this scope; undefined: the one of this instance (a browser), null: none
     const scopeAnonymous = options?.anonymousId === undefined ? undefined : (validAnonymousId(options.anonymousId) ?? null);
     return {
-      track: (name: string, trackOptions?: TrackOptions) => this.trackSafely(name, trackOptions, scopeUser, scopeAnonymous),
+      track: (name: E, trackOptions?: TrackOptions) => this.trackSafely(name, trackOptions, scopeUser, scopeAnonymous),
     };
   }
 
@@ -1182,7 +1245,7 @@ export class Eventra {
    * for the user once an event carries both. Takes a Node or Express request, a Fetch `Request` or `Headers`, or
    * the `Cookie` header text. Without the cookie the events just carry the user. Shares this instance's queue.
    */
-  withRequest(request: unknown, userId?: string | number | null): EventraScope {
+  withRequest(request: unknown, userId?: string | number | null): EventraScope<E> {
     return this.withUser(userId, { anonymousId: anonymousIdFromRequest(request) ?? null });
   }
 
@@ -1253,9 +1316,14 @@ export class Eventra {
 
     let properties: Record<string, unknown>;
     try {
-      properties = validateProperties(options?.properties ?? {});
+      const own = options?.properties;
+      properties = validateProperties(
+        Object.keys(this.defaultProperties).length > 0 && (own === undefined || (own !== null && typeof own === "object" && !Array.isArray(own)))
+          ? { ...this.defaultProperties, ...own }
+          : (own ?? {}),
+      );
     } catch {
-      // Oversized/too-deep properties can't be safely truncated — drop the
+      // Oversized/too-deep properties can't be safely truncated - drop the
       // event instead of throwing out of a fire-and-forget call site.
       this.recordDiagnostic("invalid_event");
       callSafely(this.options.onEventsDropped, 1);
@@ -1296,6 +1364,7 @@ export class Eventra {
     };
 
     this.queue.push(event);
+    if (this.timerOnFirstEvent && this.timer === undefined) this.startTimer();
     if (!this.identifyHintDone) this.checkIdentifyHint(identifiedUserId(event.userId) !== undefined);
 
     // Stryker disable next-line ConditionalExpression: equivalent outside a browser, where there is no storage to persist to and no channel
@@ -1315,7 +1384,13 @@ export class Eventra {
     }
   }
 
-  async flush(): Promise<void> {
+  /**
+   * Sends what is queued and resolves when that is done: `delivered` is how many events the API accepted while it
+   * ran, `pending` how many are still queued (the API was unreachable, the circuit breaker is open or a
+   * `Retry-After` wait is active). Never rejects.
+   */
+  async flush(): Promise<FlushResult> {
+    const before = this.deliveredCount;
     // A flush already running (timer, size trigger, serverless auto-flush) must
     // be awaited, otherwise `await flush()` resolves while events are in flight
     // and a serverless handler can freeze before they are delivered.
@@ -1324,6 +1399,7 @@ export class Eventra {
     // what was delivered leaves localStorage before flush() resolves (normally ~50 ms later), so a tracker
     // created right after it does not find those events and send them again
     if (this.persistTimer !== undefined) this.persistNow();
+    return { delivered: this.deliveredCount - before, pending: this.queue.length };
   }
 
   // `force` skips only the Retry-After delay (the last chance at shutdown);
@@ -1408,7 +1484,7 @@ export class Eventra {
         // `break`s immediately whenever circuitOpenUntil is set to a future
         // value). flush() already returned early at the top if
         // `now < circuitOpenUntil`, so by the time execution gets here
-        // circuitOpenUntil can only be <= that earlier `now` — never in the
+        // circuitOpenUntil can only be <= that earlier `now` - never in the
         // future. Defense-in-depth against a future refactor reordering the
         // checks above, not currently reachable.
         /* v8 ignore next */
@@ -1741,6 +1817,7 @@ export class Eventra {
         if (!res.ok) {
           throw new RetryableDeliveryError();
         }
+        this.deliveredCount += events.length;
 
         if (strippedAnonymous) {
           // accepted only once the anonymous id was left out: this server does not take it, so stop sending it
@@ -1793,7 +1870,7 @@ export class Eventra {
   }
 
   // Only caller is the defensive re-check in send() above, which is itself
-  // unreachable in practice (see comment there) — see the same file's
+  // unreachable in practice (see comment there) - see the same file's
   // ignore rationale. Kept for when that check trips defensively.
   /* v8 ignore start */
   private dropPoisonEvents(events: TrackEvent[]) {
