@@ -71,7 +71,8 @@ export interface TrackerOptions {
    * reloads/tab closes (default `true`). Queued events can include `userId`
    * and custom `properties`, which end up unencrypted in `localStorage` while
    * this is on. Set to `false` to keep the queue in memory only - events are
-   * lost if the page is closed before they're delivered.
+   * lost if the page is closed before they're delivered. With `false`, a user,
+   * an anonymous id and an `eventra_aid` cookie kept by an earlier visit are removed.
    */
   persistQueue?: boolean;
 
@@ -123,13 +124,15 @@ export interface TrackerOptions {
    * for them once the same browser sends an event with a userId (needs "anonymous tracking" turned on for the
    * project in the dashboard). The id lives in localStorage and in the first-party cookie `eventra_aid` (so your
    * own server can name the same visitor), both only while `persistQueue` is on; with `persistQueue: false`
-   * it lives in memory until the page is reloaded. Set `false` to send no anonymous id at all.
+   * it lives in memory until the page is reloaded. Set `false` to send no anonymous id at all; an id kept by
+   * an earlier visit (localStorage and the cookie) is then removed.
    */
   anonymousId?: boolean;
 
   /**
    * Keep the anonymous id in the `eventra_aid` cookie as well as in localStorage (default `true`). Set `false`
    * when you do not want the SDK to set a cookie: the id then stays in localStorage, and a server cannot read it.
+   * A cookie set by an earlier visit is neither read nor kept: it is removed when the tracker is created.
    */
   anonymousIdCookie?: boolean;
 

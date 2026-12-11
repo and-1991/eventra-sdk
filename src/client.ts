@@ -9,6 +9,7 @@ import {
 import { joinProcessExit, type Proc } from "./process-exit";
 import {
   anonymousIdFromRequest,
+  clearAnonymousCookie,
   createAnonymousId,
   readAnonymousCookie,
   validAnonymousId,
@@ -1090,12 +1091,17 @@ export class Eventra<E extends string = string> {
           this.userId = this.loadStoredUser();
           this.loadAndMergeQueue();
           if (this.useAnonymous) this.anonymousId = this.loadOrCreateAnonymousId();
+          // an id kept by an earlier visit must not outlive anonymousId: false
+          else this.storage.remove(this.anonKey);
         } else {
           // a user kept by an earlier visit with persistence on must not outlive the switch to memory only
           this.storage.remove(this.userKey);
           // the same for the anonymous id: a stored one would be a persistent id the page asked not to keep
           this.storage.remove(this.anonKey);
         }
+        // the cookie of an earlier visit goes too when the page no longer wants one (anonymousIdCookie: false,
+        // persistQueue: false or anonymousId: false): left behind, it would still name the visitor to a server
+        if (!(this.useAnonymousCookie && this.persistQueue)) clearAnonymousCookie();
         this.setupQueueSync();
       }
 
@@ -1252,7 +1258,8 @@ export class Eventra<E extends string = string> {
   private loadOrCreateAnonymousId(): string {
     // the cookie first: it is the one a server sees, so if the two differ the visitor stays the one the server knows
     const stored = validAnonymousId(this.storage.get(this.anonKey));
-    const id = readAnonymousCookie() ?? stored ?? createAnonymousId(uuidV4);
+    // with anonymousIdCookie: false the cookie is not read (it is removed in the constructor)
+    const id = (this.useAnonymousCookie ? readAnonymousCookie() : undefined) ?? stored ?? createAnonymousId(uuidV4);
     this.keepAnonymousId(id);
     return id;
   }

@@ -1,0 +1,81 @@
+{
+  "_comment": "The event name contract shared by @eventra_dev/eventra-sdk (track) and @eventra_dev/eventra-cli (the catalog). The same file is in packages/sdk/tests/fixtures and packages/cli/tests/unit/fixtures; the CLI test checks they are identical. Each case is [what the code passes, the name sent and listed, or null when the event is dropped].",
+  "cases": [
+    [
+      "checkout.cta",
+      "checkout.cta"
+    ],
+    [
+      "  user.signup  ",
+      "user.signup"
+    ],
+    [
+      "App: Sign Up $x/y-z_1",
+      "App: Sign Up $x/y-z_1"
+    ],
+    [
+      "Оформление заказа",
+      "Оформление заказа"
+    ],
+    [
+      "购买完成",
+      "购买完成"
+    ],
+    [
+      "emoji.🚀",
+      "emoji.🚀"
+    ],
+    [
+      "!",
+      "!"
+    ],
+    [
+      "Why?",
+      "Why?"
+    ],
+    [
+      "a\tb",
+      "a\tb"
+    ],
+    [
+      "line\nbreak",
+      "linebreak"
+    ],
+    [
+      "line.\r\nbreak",
+      "line.break"
+    ],
+    [
+      "a\u0000b",
+      "ab"
+    ],
+    [
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ],
+    [
+      "  bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  ",
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    ],
+    [
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa🚀",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ],
+    [
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 🚀x",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ],
+    [
+      "",
+      null
+    ],
+    [
+      "   ",
+      null
+    ],
+    [
+      "\u0000\r\n",
+      null
+    ]
+  ]
+}

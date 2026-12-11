@@ -23,7 +23,9 @@ function installCookieJar(handle: BrowserEnvHandle, initial: Record<string, stri
       cookieWrites.push(line);
       const [pair] = line.split(";");
       const eq = pair.indexOf("=");
-      jar.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
+      // Max-Age=0 is how a cookie is removed
+      if (/;\s*Max-Age=0(;|$)/.test(line)) jar.delete(pair.slice(0, eq).trim());
+      else jar.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
     },
   });
 }
@@ -246,6 +248,47 @@ describe("the anonymous id of a browser", () => {
     expect(sdk.getAnonymousId()).toMatch(/^anon_/);
     expect(storedAnonKeys(env!)).toHaveLength(1);
     expect(cookieWrites).toHaveLength(0);
+  });
+
+  it("reads the cookie of an earlier visit by default", () => {
+    installCookieJar(env!, { [ANONYMOUS_COOKIE_NAME]: ID });
+
+    const { sdk } = make();
+
+    expect(sdk.getAnonymousId()).toBe(ID);
+    expect(jar.get(ANONYMOUS_COOKIE_NAME)).toBe(ID);
+  });
+
+  it("neither reads nor keeps the cookie of an earlier visit with anonymousIdCookie: false", () => {
+    installCookieJar(env!, { [ANONYMOUS_COOKIE_NAME]: ID });
+
+    const { sdk } = make({ anonymousIdCookie: false });
+
+    expect(sdk.getAnonymousId()).toMatch(/^anon_/);
+    expect(sdk.getAnonymousId()).not.toBe(ID);
+    expect(jar.has(ANONYMOUS_COOKIE_NAME)).toBe(false);
+    expect(cookieWrites).toHaveLength(1);
+    expect(cookieWrites[0]).toMatch(/^eventra_aid=; Max-Age=0; Path=\/; SameSite=Lax/);
+  });
+
+  it("removes the cookie of an earlier visit with persistQueue: false", () => {
+    installCookieJar(env!, { [ANONYMOUS_COOKIE_NAME]: ID });
+
+    const { sdk } = make({ persistQueue: false });
+
+    expect(sdk.getAnonymousId()).not.toBe(ID);
+    expect(jar.has(ANONYMOUS_COOKIE_NAME)).toBe(false);
+  });
+
+  it("removes the cookie and the stored id of an earlier visit with anonymousId: false", () => {
+    env!.storage.setItem(`${ANON_PREFIX}ee0c38ea`, JSON.stringify(ID));
+    installCookieJar(env!, { [ANONYMOUS_COOKIE_NAME]: ID });
+
+    const { sdk } = make({ anonymousId: false });
+
+    expect(sdk.getAnonymousId()).toBeUndefined();
+    expect(jar.has(ANONYMOUS_COOKIE_NAME)).toBe(false);
+    expect(storedAnonKeys(env!)).toHaveLength(0);
   });
 
   it("is not made at all with anonymousId: false", async () => {

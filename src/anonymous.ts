@@ -61,6 +61,22 @@ export function writeAnonymousCookie(id: string): void {
   }
 }
 
+/**
+ * Removes the cookie an earlier visit wrote, when there is one (same `Path=/`, so the browser drops that cookie).
+ * Used when the page no longer wants it kept: `anonymousIdCookie: false`, `persistQueue: false` or
+ * `anonymousId: false`. Writes nothing when there is no such cookie. Never throws.
+ */
+export function clearAnonymousCookie(): void {
+  try {
+    if (typeof document === "undefined") return;
+    if (!parseCookies(document.cookie).has(ANONYMOUS_COOKIE_NAME)) return;
+    const secure = typeof location !== "undefined" && location.protocol === "https:" ? "; Secure" : "";
+    document.cookie = `${ANONYMOUS_COOKIE_NAME}=; Max-Age=0; Path=/; SameSite=Lax${secure}`;
+  } catch {
+    /* cookies blocked */
+  }
+}
+
 function headerValue(headers: unknown, name: string): string | undefined {
   if (headers === null || typeof headers !== "object") return undefined;
   const h = headers as { get?: unknown } & Record<string, unknown>;
