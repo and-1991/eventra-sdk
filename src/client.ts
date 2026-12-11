@@ -372,10 +372,21 @@ function isDevelopment(server: boolean): boolean {
  * Returns `null` for an empty name (event should be dropped); otherwise trims
  * and truncates to `MAX_EVENT_NAME`, matching the documented behavior.
  */
-// What the server removes from a name before storing it: NUL, CR, LF and half of a surrogate pair. Removed here
-// first, so a name made only of those is dropped on its own instead of reaching the server empty, where it fails the
-// whole batch with a 400. A loop, not a regex: lookbehind would be a syntax error in Safari before 16.4.
-function stripUnsafeForName(value: string): string {
+// Characters that show nothing, or change how the text around them is shown, so two names that look the same
+// would be two events: control characters (tab included), the soft hyphen, zero-width spaces and joiners other
+// than ZWJ / ZWNJ (those build emoji like 👨‍👩‍👧 and are needed in Persian and Indic scripts), direction marks
+// and overrides, the BOM, Hangul fillers and the tag characters (U+E0000-E007F, used to hide text). The same list
+// is in packages/cli (eventraSdk.ts) and in the ingest API (ingest-sanitize.ts). No `u` flag and no lookbehind,
+// for older browsers.
+// eslint-disable-next-line no-control-regex, no-misleading-character-class
+const INVISIBLE_IN_NAME = /[\u0000-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u180E\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\u3164\uFEFF\uFFA0\uFFF9-\uFFFB]|\uDB40[\uDC00-\uDC7F]/g;
+
+// What the server removes from a name before storing it: the invisible characters above and half of a surrogate
+// pair. Removed here first, so a name made only of those is dropped on its own instead of reaching the server empty,
+// where it fails the whole batch with a 400. A loop for the halves: lookbehind would be a syntax error in Safari
+// before 16.4.
+function stripUnsafeForName(raw: string): string {
+  const value = raw.replace(INVISIBLE_IN_NAME, "");
   let out = "";
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i);

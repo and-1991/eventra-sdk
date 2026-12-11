@@ -1,5 +1,5 @@
 {
-  "_comment": "The event name contract shared by @eventra_dev/eventra-sdk (track) and @eventra_dev/eventra-cli (the catalog). The same file is in packages/sdk/tests/fixtures and packages/cli/tests/unit/fixtures; the CLI test checks they are identical. Each case is [what the code passes, the name sent and listed, or null when the event is dropped].",
+  "_comment": "The event name contract shared by @eventra_dev/eventra-sdk (track) and @eventra_dev/eventra-cli (the catalog). The same file is in packages/sdk/tests/fixtures and packages/cli/tests/unit/fixtures; the CLI test checks they are identical, and the ingest API's cleanEventName is checked against the SDK copy. Each case is [what the code passes, the name sent and listed, or null when the event is dropped].",
   "cases": [
     [
       "checkout.cta",
@@ -14,16 +14,16 @@
       "App: Sign Up $x/y-z_1"
     ],
     [
-      "Оформление заказа",
-      "Оформление заказа"
+      "\u041e\u0444\u043e\u0440\u043c\u043b\u0435\u043d\u0438\u0435 \u0437\u0430\u043a\u0430\u0437\u0430",
+      "\u041e\u0444\u043e\u0440\u043c\u043b\u0435\u043d\u0438\u0435 \u0437\u0430\u043a\u0430\u0437\u0430"
     ],
     [
-      "购买完成",
-      "购买完成"
+      "\u8d2d\u4e70\u5b8c\u6210",
+      "\u8d2d\u4e70\u5b8c\u6210"
     ],
     [
-      "emoji.🚀",
-      "emoji.🚀"
+      "emoji.\ud83d\ude80",
+      "emoji.\ud83d\ude80"
     ],
     [
       "!",
@@ -32,10 +32,6 @@
     [
       "Why?",
       "Why?"
-    ],
-    [
-      "a\tb",
-      "a\tb"
     ],
     [
       "line\nbreak",
@@ -58,11 +54,11 @@
       "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
     ],
     [
-      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa🚀",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ud83d\ude80",
       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     ],
     [
-      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 🚀x",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \ud83d\ude80x",
       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     ],
     [
@@ -75,6 +71,54 @@
     ],
     [
       "\u0000\r\n",
+      null
+    ],
+    [
+      "a\tb",
+      "ab"
+    ],
+    [
+      "sign\u200bup",
+      "signup"
+    ],
+    [
+      "\ufeffcheckout",
+      "checkout"
+    ],
+    [
+      "soft\u00adhyphen",
+      "softhyphen"
+    ],
+    [
+      "pay\u202egnp.exe",
+      "paygnp.exe"
+    ],
+    [
+      "a\u2066b\u2069c",
+      "abc"
+    ],
+    [
+      "hidden\udb40\udc41\udb40\udc42text",
+      "hiddentext"
+    ],
+    [
+      "a\u0085b\u009bc",
+      "abc"
+    ],
+    [
+      "\u3164",
+      null
+    ],
+    [
+      "family \ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67",
+      "family \ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67"
+    ],
+    [
+      "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+      "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"
+    ],
+    [
+      "\u200b\u200e\ufeff",
       null
     ]
   ]
