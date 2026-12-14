@@ -102,6 +102,12 @@ function instanceGone() {
 // ================= RUNTIME =================
 type Runtime = "browser" | "node" | "edge" | "serverless" | "unknown";
 
+/**
+ * Platforms that may freeze or throttle the process once a response is sent, so a batch waiting for the timer can
+ * sit there until the next request: AWS Lambda, Google Cloud Run and Cloud Functions, Firebase Functions (both set `K_SERVICE`; 1st gen sets `FUNCTION_TARGET`) and Azure Functions.
+ */
+const SERVERLESS_ENV = ["AWS_LAMBDA_FUNCTION_NAME", "K_SERVICE", "FUNCTION_TARGET", "FUNCTIONS_WORKER_RUNTIME"] as const;
+
 function detectRuntime(): Runtime {
   const g = globalThis as typeof globalThis & {
     EdgeRuntime?: unknown;
@@ -112,10 +118,19 @@ function detectRuntime(): Runtime {
   // Cloudflare Workers (workerd): no `EdgeRuntime`, and with nodejs_compat a `process.versions.node` as well
   if ((g as { navigator?: { userAgent?: unknown } }).navigator?.userAgent === "Cloudflare-Workers") return "edge";
   if (hasBrowserEvents()) return "browser";
-  if (g.process?.env?.AWS_LAMBDA_FUNCTION_NAME) return "serverless";
+  if (onServerlessPlatform(g.process?.env)) return "serverless";
   if (g.process?.versions?.node) return "node";
 
   return "unknown";
+}
+
+function onServerlessPlatform(env: Record<string, string> | undefined): boolean {
+  try {
+    return env !== undefined && SERVERLESS_ENV.some((name) => Boolean(env[name]));
+  } catch {
+    // Deno without --allow-env refuses to read the environment
+    return false;
+  }
 }
 
 /**

@@ -156,11 +156,11 @@ Eventra SDK adapts automatically:
 | ----------- | -------------------------------------- |
 | Browser     | batching + persistence + retry         |
 | Node.js     | batching + retry                       |
-| Serverless (AWS Lambda only) | a send starts on each `track()` + retry; still `await tracker.flush()` before returning |
+| Serverless (AWS Lambda, Google Cloud Run and Cloud Functions, Firebase Functions, Azure Functions) | a send starts on each `track()` + retry; still `await tracker.flush()` before returning |
 | Edge (Vercel Edge, Cloudflare Workers) | batching + retry; the timer starts with the first event, so a tracker made at module level is allowed |
 | Anything else | batching + retry, the timer starting with the first event |
 
-No config needed.
+No config needed. Serverless is recognised by a variable the platform sets: `AWS_LAMBDA_FUNCTION_NAME` (AWS Lambda), `K_SERVICE` (Cloud Run, Cloud Functions and Firebase Functions 2nd gen), `FUNCTION_TARGET` (Cloud Functions and Firebase Functions 1st gen) or `FUNCTIONS_WORKER_RUNTIME` (Azure Functions). Cloud Run and Cloud Functions stop giving the process CPU once the response is sent, so a batch waiting for the timer would wait until the next request.
 
 ---
 
@@ -280,7 +280,7 @@ tracker.track("error.occurred", {
 - Express APIs 
 - Edge runtimes 
 - Serverless (on every platform, AWS Lambda included, `await tracker.flush()` before the handler returns, as in the example below)
-- Bun / Deno (not tested)
+- Bun / Deno
 
 The browser mode (persistence, tab-close flush) is used only when `window` and `document` both have `addEventListener`. A global `window` without them (React Native, Deno 1.x) does not count as a browser, so the constructor does not throw there; the queue then lives in memory.
 
@@ -398,7 +398,7 @@ export default async function handler(req, res) {
 }
 ```
 
-- always `await tracker.flush()` before the response ends, on every platform. On AWS Lambda a send starts with each `track()`, but nothing waits for it: Lambda freezes the function once the handler returns, and `beforeExit` never runs there
+- always `await tracker.flush()` before the response ends, on every platform. On AWS Lambda, Cloud Run, Cloud Functions, Firebase and Azure Functions a send starts with each `track()`, but nothing waits for it: the platform freezes or throttles the function once the handler returns, and `beforeExit` never runs there
 - on Vercel and Cloudflare Workers you can pass the flush to `waitUntil` instead of waiting for it, so the response is not held back: `ctx.waitUntil(tracker.flush())` in a Worker, `waitUntil(tracker.flush())` from `@vercel/functions`
 - retry
 - optimized for short-lived environments
@@ -613,7 +613,7 @@ Eventra SDK includes:
 
 **Mutation testing** (`pnpm test:mutation`, Stryker over all of `src/client.ts`, `src/diagnostics.ts` and `src/anonymous.ts`, about 30 minutes): 84.6% of mutants killed (2026-11-16, before `src/anonymous.ts` was added), the build breaks below 80%. `tests/accuracy.test.ts` pins what decides whether an event reaches the server once and under its catalog name: name and user id cleaning and cutting, idempotency keys in every runtime, UTF-8 payload size, which saved events are read back, Retry-After, the size and depth limits of properties, what each server answer does to a batch, keepalive, and events shared between tabs. Mutants that cannot change behaviour are marked in the code with `// Stryker disable` and the reason.
 
-467 vitest tests across 31 files (plus 10 Playwright tests in a real browser) cover the entire delivery pipeline:
+525 vitest tests across 34 files (plus 10 Playwright tests in a real browser) cover the entire delivery pipeline:
 
 - `track()` validation - name length, userId truncation, properties depth/size, idempotency keys
 - Users - `identify()`, `reset()` and `withUser()`, which user wins, keeping the user across reloads and tabs and per API key, ignoring `identify()` outside a browser and React Native, ids that name nobody, the development hint
@@ -624,7 +624,7 @@ Eventra SDK includes:
 - Payload guards - multi-batch splitting, oversize event dropped via `onDeliveryFailed(413)`
 - Shutdown & destroy - flush ordering, timer teardown, idempotent shutdown, the `shutdownTimeoutMs` budget, signal handling (re-raise only when nobody else listens, PID 1, `exitOnSignal: false`)
 - Persisted queue - coalesced writes, 14-day maximum age, delivered-key filtering, cross-tab merge
-- Runtime detection - Node, Edge (`EdgeRuntime`, Cloudflare Workers), Serverless (AWS Lambda), unknown fallback, Node process exit handling; on edge the timer starts with the first event
+- Runtime detection - Node, Edge (`EdgeRuntime`, Cloudflare Workers), Serverless (AWS Lambda, Cloud Run / Cloud Functions / Firebase, Azure Functions; an environment that cannot be read counts as Node), unknown fallback, Node process exit handling; on edge the timer starts with the first event
 - `enabled: false` - no requests, timers, warnings or apiKey, every method safe
 - `flush()` result (delivered and pending), `defaultProperties` / `setDefaultProperties()`, typed event names
 - Browser mode - persistence (with its size cap), leader election (including multi-tab lease races), BroadcastChannel sync, `fetch` keepalive, `pagehide` while a request is in flight, `pageshow` after a back/forward cache restore, a `window` that is not a browser
